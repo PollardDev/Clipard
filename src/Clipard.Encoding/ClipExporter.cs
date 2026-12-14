@@ -17,10 +17,6 @@ namespace Clipard.Encoding
         public long AudioBlocksWritten { get; set; }
     }
 
-    /// <summary>
-    /// Turns a drained replay buffer into one MP4, off the UI thread.
-    /// The caller keeps ownership of the frames and must dispose them.
-    /// </summary>
     public sealed class ClipExporter
     {
         public Task<ClipExportResult> ExportAsync(
@@ -34,11 +30,6 @@ namespace Clipard.Encoding
             return ExportAsync(frames, path, configuration, preferHardware, progress, cancellationToken, null, TimeSpan.Zero);
         }
 
-        /// <summary>
-        /// Exports frames with one contiguous PCM slice (48 kHz stereo 16-bit,
-        /// timestamps on the capture clock). Audio is interleaved in time
-        /// order with the frames so the muxer sees samples in sequence.
-        /// </summary>
         public Task<ClipExportResult> ExportAsync(
             IReadOnlyList<VideoFrame> frames,
             string path,
@@ -61,8 +52,6 @@ namespace Clipard.Encoding
                     int written = 0;
                     byte[] scratch = null;
 
-                    // Audio cursor: blocks of 10 ms carved out of the slice,
-                    // flushed just before the first frame at or after them.
                     int audioOffset = 0;
                     const int audioChunkBytes = AudioBlock.SampleRate / 100 * AudioBlock.Channels * 2;
                     bool hasAudio = audioPcm != null && audioPcm.Length > 0 && configuration.AudioEnabled && encoder.HasAudio;
@@ -108,17 +97,12 @@ namespace Clipard.Encoding
                         }
 
                         written++;
-                        // Report sparsely: Progress<T> marshals to the UI
-                        // thread, and an encoder can finish hundreds of
-                        // frames a second. Every 16th frame is plenty for a
-                        // progress bar and keeps the UI thread free.
                         if (progress != null && (written & 15) == 0)
                         {
                             progress.Report((double)written / frames.Count);
                         }
                     }
 
-                    // Whatever audio remains belongs to the tail of the clip.
                     if (frames.Count > 0)
                     {
                         var last = frames[frames.Count - 1];
