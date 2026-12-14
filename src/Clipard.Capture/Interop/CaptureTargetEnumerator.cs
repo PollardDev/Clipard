@@ -7,10 +7,6 @@ using Clipard.Core.Models;
 
 namespace Clipard.Capture.Interop
 {
-    /// <summary>
-    /// Finds the windows and monitors a user can capture, with friendly names
-    /// (process name + window title) instead of raw handles.
-    /// </summary>
     public static class CaptureTargetEnumerator
     {
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -108,7 +104,6 @@ namespace Clipard.Capture.Interop
                     }
                     catch
                     {
-                        // The process may have just exited; the handle is still usable.
                     }
 
                     var title = new StringBuilder(GetWindowTextLength(hwnd) + 1);
@@ -122,7 +117,6 @@ namespace Clipard.Capture.Interop
                 }
                 catch
                 {
-                    // One odd window must not stop the enumeration.
                 }
                 return true;
             }, IntPtr.Zero);
