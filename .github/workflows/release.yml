@@ -1,9 +1,5 @@
 name: Release
 
-# Push a tag like v0.1.0 (after bumping version.txt and AppInfo.Version)
-# and this builds Clipard, packages it as Clipard.zip and publishes a
-# GitHub release. The app always downloads the newest release from:
-#   https://github.com/PollardDev/Clipard/releases/latest/download/Clipard.zip
 on:
   push:
     tags:
