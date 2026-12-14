@@ -18,22 +18,12 @@ namespace Clipard.Encoding
         public long AudioBlocksWritten { get; set; }
     }
 
-    /// <summary>
-    /// Live recording: the capture callback only enqueues a frame, while a
-    /// dedicated writer thread feeds the encoder. The queue is deliberately
-    /// small; under overload the oldest incoming frames are dropped and
-    /// counted rather than letting memory grow.
-    /// </summary>
     public sealed class RecordingSession : IDisposable
     {
         private readonly BlockingCollection<VideoFrame> _queue;
         private readonly BlockingCollection<AudioBlock> _audioQueue;
         private readonly Task _audioWriterTask;
 
-        // Live recording must hold MFStartup for its whole lifetime. The clip
-        // exporter wraps its own scope, but this path never did, so creating
-        // the Sink Writer failed with MF_E_INVALIDREQUEST ("Shutdown() has
-        // been called") and Record could never start. Verified live.
         private readonly MediaFoundationScope _mfScope;
         private readonly Mp4Encoder _encoder;
         private readonly EncoderConfiguration _configuration;
@@ -53,14 +43,8 @@ namespace Clipard.Encoding
             _path = path ?? throw new ArgumentNullException(nameof(path));
             _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
             _mfScope = new MediaFoundationScope();
-            // 32 frames of slack (was 16) so a brief encoder stall under
-            // game/GPU load does not immediately drop captured frames.
             _queue = new BlockingCollection<VideoFrame>(new ConcurrentQueue<VideoFrame>(), 32);
             _audioQueue = new BlockingCollection<AudioBlock>(new ConcurrentQueue<AudioBlock>(), 300);
-            // Live recording is saved to a file, not played live, so use the
-            // encoder's full-quality mode (like clip export). The previous
-            // low-latency default trades sharpness for latency nobody needs
-            // here, which contributed to blocky-looking recordings.
             _encoder = new Mp4Encoder(path, configuration, preferHardware, lowLatency: false);
             _writerTask = Task.Factory.StartNew(WriteLoop, CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -103,7 +87,6 @@ namespace Clipard.Encoding
             }
         }
 
-        /// <summary>Queues one mixed audio block. Dropped silently when the queue is full.</summary>
         public void EnqueueAudio(AudioBlock block)
         {
             if (block == null || !_encoder.HasAudio) return;
