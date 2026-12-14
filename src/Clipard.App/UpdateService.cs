@@ -10,25 +10,13 @@ using Clipard.Core.Diagnostics;
 
 namespace Clipard.App
 {
-    /// <summary>
-    /// Checks GitHub for a newer Clipard and, on request, downloads the
-    /// latest-release package and hands over to the built-in swap helper
-    /// (Program --clipard-update), which replaces the app files cleanly
-    /// (no old copy kept) and relaunches. See VERSIONING.md.
-    ///
-    /// Every failure is silent here: no repository yet, no internet and a
-    /// missing release all simply mean "no update news", never an error
-    /// dialog. Callers decide what (if anything) to show.
-    /// </summary>
     public sealed class UpdateService
     {
-        /// <summary>Latest version text fetched from version.txt, once a check has succeeded.</summary>
         public string LatestVersion { get; private set; }
 
         public bool UpdateAvailable =>
             LatestVersion != null && CompareVersions(LatestVersion, AppInfo.Version) > 0;
 
-        /// <summary>Fetches version.txt and compares it with this build. Returns the latest version, or null when the check could not be made.</summary>
         public async Task<string> CheckAsync()
         {
             try
@@ -48,19 +36,11 @@ namespace Clipard.App
             }
             catch (Exception error)
             {
-                // 404 (repository not created yet), offline, DNS failure... all the same to the user: nothing to announce.
                 Log.Debug("Update check could not be completed: " + error.Message);
                 return null;
             }
         }
 
-        /// <summary>
-        /// Downloads the latest-release Clipard.zip, extracts it to a staging
-        /// folder, starts the swap helper (this same exe in --clipard-update
-        /// mode), then calls onReadyToRestart so the caller can close the app.
-        /// The helper waits for this process to exit, replaces the files,
-        /// deletes the staging copy and relaunches. Progress is 0-100.
-        /// </summary>
         public async Task InstallUpdateAsync(Action<int> progress, Action onReadyToRestart)
         {
             EnableTls12();
@@ -132,7 +112,6 @@ namespace Clipard.App
             return completion.Task;
         }
 
-        /// <summary>Positive when a is newer than b. Missing numeric segments count as 0; non-numeric text compares as 0.</summary>
         public static int CompareVersions(string a, string b)
         {
             int[] pa = ParseVersion(a);
