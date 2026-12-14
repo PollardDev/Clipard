@@ -3,11 +3,6 @@ using Clipard.Core.Models;
 
 namespace Clipard.Capture
 {
-    /// <summary>
-    /// One captured frame in the requested 4:2:0 layout (NV12 by default).
-    /// The byte array belongs to a <see cref="FrameBufferPool"/> and must be
-    /// returned when the frame is no longer needed.
-    /// </summary>
     public sealed class VideoFrame : IDisposable
     {
         private FrameBufferPool _pool;
