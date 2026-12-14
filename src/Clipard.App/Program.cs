@@ -13,9 +13,6 @@ namespace Clipard.App
         [STAThread]
         private static void Main(string[] args)
         {
-            // Self-update helper mode: UpdateService launches a second copy of
-            // this exe with --clipard-update <packageDir> <targetDir> <appPid>.
-            // It must run before the single-instance mutex below, and needs no UI.
             if (args != null && args.Length >= 4 && args[0] == "--clipard-update")
             {
                 int appPid;
@@ -54,11 +51,6 @@ namespace Clipard.App
             }
         }
 
-        /// <summary>
-        /// Waits for the running app to exit, replaces its files with the
-        /// staged package (old files are deleted, no backup copy is kept),
-        /// removes the staging folder, then relaunches Clipard.
-        /// </summary>
         private static void RunUpdateHelper(string packageDir, string targetDir, int appPid)
         {
             try
@@ -71,14 +63,12 @@ namespace Clipard.App
                         var app = Process.GetProcessById(appPid);
                         if (app.HasExited) break;
                     }
-                    catch (ArgumentException) { break; } // process is gone
+                    catch (ArgumentException) { break; }
                     Thread.Sleep(200);
                 }
-                Thread.Sleep(500); // let Windows release the file locks
+                Thread.Sleep(500);
 
                 string exe = Path.Combine(targetDir, "Clipard.exe");
-                // Remove the current app files first (the running helper's own
-                // exe can be deleted from disk; it keeps running from memory).
                 foreach (string name in AppFileNames(targetDir))
                 {
                     try { File.Delete(Path.Combine(targetDir, name)); } catch { }
@@ -95,7 +85,6 @@ namespace Clipard.App
                 }
                 Log.Info("Update applied: " + copied + " files replaced in " + targetDir);
 
-                // Clean up the staging copy and the temp root; no old version is kept.
                 try
                 {
                     string root = Directory.GetParent(packageDir)?.FullName;
@@ -145,8 +134,6 @@ namespace Clipard.App
 
         private static string InstanceMutexName()
         {
-            // One instance per installation. Different builds (for example a
-            // development copy and an installed copy) may run side by side.
             uint hash = 2166136261;
             foreach (char c in Application.ExecutablePath.ToLowerInvariant())
             {
