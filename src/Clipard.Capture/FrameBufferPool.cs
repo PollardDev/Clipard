@@ -3,10 +3,6 @@ using System.Threading;
 
 namespace Clipard.Capture
 {
-    /// <summary>
-    /// Reuses large byte arrays so a 60 fps capture does not hand the garbage
-    /// collector a fresh multi-megabyte allocation every 16 ms.
-    /// </summary>
     public sealed class FrameBufferPool
     {
         private readonly object _gate = new object();
@@ -54,7 +50,7 @@ namespace Clipard.Capture
             {
                 if (buffer.Length != _bufferSize)
                 {
-                    return; // A frame from an older resolution; let it go.
+                    return;
                 }
                 _outstandingBytes -= buffer.Length;
                 if (_outstandingBytes < 0) _outstandingBytes = 0;
