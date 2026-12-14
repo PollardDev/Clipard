@@ -7,15 +7,6 @@ using Clipard.Core.Models;
 
 namespace Clipard.Encoding
 {
-    /// <summary>
-    /// Resamples 4:2:0 frames (NV12 interleaved or I420 planar in, either out)
-    /// when the user asks for an output smaller than the capture. Runs on the
-    /// export/writer thread, never on the capture callback.
-    ///
-    /// Sampling is centre-aligned ((out+0.5)*scale-0.5), like OBS's downscale
-    /// filters. The previous mapping sampled from the top-left corner, which
-    /// shifted the image and smeared one edge.
-    /// </summary>
     public static unsafe class Nv12Scaler
     {
         public static void Resize(byte[] source, int sourceWidth, int sourceHeight, byte[] destination, int width, int height)
@@ -46,10 +37,6 @@ namespace Clipard.Encoding
                 return;
             }
 
-            // Same size, different chroma layout: this is only an interleave /
-            // de-interleave shuffle of the chroma samples, not a resample.
-            // Repacking it directly is exact (no quality loss) and far faster
-            // than running the weighted resampler 1:1 over every pixel.
             if (sameSize)
             {
                 RepackSameSize(source, destination, width, height, sourceFormat);
@@ -59,11 +46,6 @@ namespace Clipard.Encoding
             fixed (byte* sourcePointer = source)
             fixed (byte* destinationPointer = destination)
             {
-                // The fast 2-tap bilinear path point-samples, which aliases
-                // badly when shrinking (each output pixel skips source pixels
-                // instead of averaging them) and looks pixelly/jagged. Keep it
-                // only for same-or-larger output; every true downscale goes
-                // through the scale-aware weighted sampler below.
                 bool downscaling = sourceWidth > width || sourceHeight > height;
                 if (filter == DownscaleFilter.Bilinear && !sameSize && !downscaling)
                 {
@@ -74,9 +56,6 @@ namespace Clipard.Encoding
                     return;
                 }
 
-                // Bicubic/Lanczos and every true size change go through the
-                // separable weighted sampler. (Same-size format changes were
-                // repacked exactly above and never reach here.)
                 ResizePlaneWeighted(sourcePointer, sourceWidth, sourceHeight,
                     destinationPointer, width, height, filter);
                 ResizeChromaWeighted(sourcePointer, sourceWidth, sourceHeight, sourceFormat,
@@ -84,8 +63,6 @@ namespace Clipard.Encoding
             }
         }
 
-        // Exact chroma-layout shuffle at native size (NV12 <-> I420). Luma is
-        // copied verbatim; only the U/V sample ordering changes.
         private static void RepackSameSize(byte[] source, byte[] destination, int width, int height, ColorFormat sourceFormat)
         {
             int ySize = width * height;
@@ -93,7 +70,6 @@ namespace Clipard.Encoding
             int chromaSamples = (width / 2) * (height / 2);
             if (sourceFormat == ColorFormat.NV12)
             {
-                // Interleaved UV -> planar U then V.
                 for (int i = 0; i < chromaSamples; i++)
                 {
                     destination[ySize + i] = source[ySize + i * 2];
@@ -102,7 +78,6 @@ namespace Clipard.Encoding
             }
             else
             {
-                // Planar U/V -> interleaved UV.
                 for (int i = 0; i < chromaSamples; i++)
                 {
                     destination[ySize + i * 2] = source[ySize + i];
@@ -110,8 +85,6 @@ namespace Clipard.Encoding
                 }
             }
         }
-
-        // ---- sample accessors -------------------------------------------------
 
         private static byte ChromaAt(byte* frame, int width, int height, ColorFormat format, int cx, int cy, int component)
         {
@@ -140,11 +113,6 @@ namespace Clipard.Encoding
 
         private static byte LumaAt(byte* frame, int width, int x, int y) => frame[y * width + x];
 
-        // ---- bilinear (fast integer path) -------------------------------------
-
-        // Axis tables depend only on (source size, target size, filter), yet a
-        // recording/export rebuilds them for every frame. Cache them: writers
-        // reuse the same tables 60 times a second. Callers only read them.
         private struct AxisKey : IEquatable<AxisKey>
         {
             public readonly int SourceSize;
@@ -257,16 +225,6 @@ namespace Clipard.Encoding
             }
         }
 
-        // ---- weighted sampler (bilinear / bicubic / lanczos) ------------------
-        //
-        // OBS-style downscale filters widen with the shrink factor: a 1080p ->
-        // 720p resize averages/weights every source pixel an output pixel
-        // covers, instead of point-sampling a fixed 2- or 4-tap kernel and
-        // skipping the rest. Point sampling is what made reduced sizes look
-        // aliased and pixelly. Tap count grows with the ratio, capped so a
-        // huge shrink (e.g. 4K -> 480p) stays affordable on the writer thread;
-        // weights are normalised per sample, so truncation only softens the
-        // kernel tails slightly.
         private const int MaxTapsPerAxis = 12;
 
         private static double Kernel(DownscaleFilter filter, double scaledDistance)
@@ -283,7 +241,6 @@ namespace Clipard.Encoding
                 double pix = Math.PI * x;
                 return (Math.Sin(pix) / pix) * (Math.Sin(pix / 2) / (pix / 2));
             }
-            // Catmull-Rom bicubic.
             double x2 = x * x, x3 = x2 * x;
             if (x < 1) return 1.5 * x3 - 2.5 * x2 + 1;
             if (x < 2) return -0.5 * x3 + 2.5 * x2 - 4 * x + 2;
@@ -295,10 +252,6 @@ namespace Clipard.Encoding
             return filter == DownscaleFilter.Bilinear ? 1.0 : 2.0;
         }
 
-        // Scale-aware taps per output sample, cached and converted to fixed
-        // point (weights sum to 256) so the per-pixel path is plain integer
-        // multiply-add. Arrays use a fixed stride of MaxTapsPerAxis;
-        // Counts[i] says how many leading taps are live.
         private sealed class WeightedAxis
         {
             public int[] Indices;
@@ -334,7 +287,6 @@ namespace Clipard.Encoding
                 int wanted = last - first + 1;
                 if (wanted > stride)
                 {
-                    // Keep the strongest taps around the centre of the kernel.
                     int centre = (int)Math.Round(c);
                     first = centre - stride / 2;
                     last = first + stride - 1;
@@ -363,16 +315,12 @@ namespace Clipard.Encoding
                     intSum += w;
                     if (Math.Abs(w) > Math.Abs(weights[i * stride + maxTap])) maxTap = t;
                 }
-                // Absorb rounding into the strongest tap so weights sum to 256.
                 weights[i * stride + maxTap] += 256 - intSum;
             }
 
             return new WeightedAxis { Indices = indices, Weights = weights, Counts = counts };
         }
 
-        // Reusable separable intermediate (one per thread, grown on demand):
-        // a full resize needs a single short buffer, not a fresh allocation
-        // per frame.
         private static readonly ThreadLocal<short[]> ScratchBuffer = new ThreadLocal<short[]>(() => new short[1024]);
 
         private static short[] RentScratch(int needed)
@@ -394,19 +342,12 @@ namespace Clipard.Encoding
             return (byte)v;
         }
 
-        // Separable two-pass resize: horizontal into a reused short buffer,
-        // then vertical into the destination. Cost is
-        // (srcH*dstW*tapsX + dstH*dstW*tapsY) integer ops instead of the
-        // dstW*dstH*tapsX*tapsY product of a one-pass kernel — the same
-        // scale-aware quality at a fraction of the time.
         private static void ResizePlaneWeighted(byte* source, int sw, int sh, byte* destination, int w, int h, DownscaleFilter filter)
         {
             var xa = AxisWeighted(sw, w, filter);
             var ya = AxisWeighted(sh, h, filter);
             int stride = MaxTapsPerAxis;
             var tmp = RentScratch(sh * w);
-            // Pin via handles and capture IntPtrs: fixed locals cannot be used
-            // inside the parallel row functions below.
             var handles = new[]
             {
                 GCHandle.Alloc(tmp, GCHandleType.Pinned),
@@ -427,10 +368,6 @@ namespace Clipard.Encoding
                 IntPtr yWtsA = handles[5].AddrOfPinnedObject();
                 IntPtr yCntA = handles[6].AddrOfPinnedObject();
 
-                // Rows are independent in each pass, and a 1080p-class resize
-                // is several million multiply-adds: spread rows over cores
-                // (like BGRA conversion) so a downscale stays well inside a
-                // frame budget. Small frames run plain single-threaded.
                 bool parallel = (long)sw * sh >= 512 * 1024;
 
                 void HorizontalRow(int y)
