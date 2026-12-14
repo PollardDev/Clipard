@@ -8,24 +8,12 @@ using Clipard.Core.Models;
 
 namespace Clipard.App
 {
-    /// <summary>
-    /// Plays the short clip sounds embedded in this assembly
-    /// (Assets\Sounds\*.wav, converted from the supplied MP3/WAV files to
-    /// 44.1 kHz mono PCM so one player handles every sound).
-    ///
-    /// SoundPlayer has no volume control, so the volume is applied by
-    /// scaling the PCM samples before playback and caching each
-    /// sound+volume result. A failure here must never break clipping,
-    /// so Play swallows every error and only logs it.
-    /// </summary>
     public static class ClipSounds
     {
         private static readonly object Gate = new object();
         private static readonly Dictionary<string, byte[]> Originals = new Dictionary<string, byte[]>();
         private static readonly Dictionary<string, SoundPlayer> Players = new Dictionary<string, SoundPlayer>();
 
-        // File name per kind, in ClipSoundKind order. Names are matched by
-        // manifest-resource suffix, so hyphens and folder casing are safe.
         private static string FileNameFor(ClipSoundKind kind)
         {
             switch (kind)
@@ -36,7 +24,7 @@ namespace Clipard.App
                 case ClipSoundKind.ConfirmationTone: return "confirmation-tone.wav";
                 case ClipSoundKind.DingSmallBell: return "ding-small-bell.wav";
                 case ClipSoundKind.Ding: return "ding.wav";
-                default: return null; // None
+                default: return null;
             }
         }
 
@@ -60,7 +48,6 @@ namespace Clipard.App
                         var bytes = LoadOriginal(fileName);
                         if (bytes == null) return;
                         var scaled = volume >= 100 ? bytes : ScaleVolume(bytes, volume / 100.0);
-                        // The stream must outlive playback; the cached player owns it.
                         var stream = new MemoryStream(scaled, false);
                         player = new SoundPlayer(stream);
                         Players[key] = player;
@@ -106,17 +93,15 @@ namespace Clipard.App
             return cached;
         }
 
-        /// <summary>Scales 16-bit PCM samples in a WAV file; anything else is returned unchanged.</summary>
         private static byte[] ScaleVolume(byte[] wav, double gain)
         {
             try
             {
-                // Walk the RIFF chunks to find the fmt and data chunks.
                 int dataStart = -1;
                 int dataLength = 0;
                 bool isPcm16 = false;
 
-                int pos = 12; // skip "RIFF", size, "WAVE"
+                int pos = 12;
                 while (pos + 8 <= wav.Length)
                 {
                     string chunk = System.Text.Encoding.ASCII.GetString(wav, pos, 4);
