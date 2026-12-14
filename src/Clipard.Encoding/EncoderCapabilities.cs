@@ -7,10 +7,6 @@ using SharpDX.MediaFoundation;
 
 namespace Clipard.Encoding
 {
-    /// <summary>
-    /// Installs and removes Media Foundation for a scope. MFStartup is
-    /// reference counted, so overlapping calls are safe.
-    /// </summary>
     public sealed class MediaFoundationScope : IDisposable
     {
         private bool _started;
@@ -30,10 +26,6 @@ namespace Clipard.Encoding
         }
     }
 
-    /// <summary>
-    /// Asks Media Foundation which video encoders this machine actually has,
-    /// split into hardware (NVENC / AMF / Quick Sync) and software.
-    /// </summary>
     public static class EncoderCapabilities
     {
         private static IReadOnlyList<EncoderCapability> _cached;
@@ -81,8 +73,6 @@ namespace Clipard.Encoding
                 Log.Warning("Hardware encoder probe failed; software encoding remains available.", error);
             }
 
-            // Windows always ships the Microsoft H.264 encoder. HEVC software
-            // encoding is not guaranteed, so it is only offered as hardware.
             if (!results.Any(c => c.SupportsH264))
             {
                 results.Add(new EncoderCapability(
@@ -167,9 +157,6 @@ namespace Clipard.Encoding
         {
             try
             {
-                // Reading MFT attributes through the raw activation array can
-                // crash inside some vendor drivers, so the GPU adapter list is
-                // used to name the encoder instead.
                 return DetectPrimaryGpuVendor();
             }
             finally
