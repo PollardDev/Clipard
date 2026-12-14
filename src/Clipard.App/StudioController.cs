@@ -13,11 +13,6 @@ using Clipard.Encoding;
 
 namespace Clipard.App
 {
-    /// <summary>
-    /// The brain between the WinForms pages and the capture/encode engines.
-    /// It owns the live state (armed, recording, exporting), marshals engine
-    /// events back to the UI thread, and keeps every disposable in one place.
-    /// </summary>
     public sealed class StudioController : IDisposable
     {
         private readonly SettingsService _settings;
@@ -88,8 +83,6 @@ namespace Clipard.App
 
             try
             {
-                // Colour conversion is fixed for the session from the Encoding
-                // (Video) settings, so buffered frames always match the encoder.
                 var captureSettings = new CaptureSettings
                 {
                     SourceKind = _settings.Current.Capture.SourceKind,
@@ -98,9 +91,6 @@ namespace Clipard.App
                     CaptureBorder = _settings.Current.Capture.CaptureBorder,
                     TargetFrameRate = _settings.Current.Capture.TargetFrameRate,
                     ColorSpace = _settings.Current.Encoding.ColorSpace,
-                    // Limited always: written files carry no range label, and
-                    // players assume Limited. A saved Full setting from an
-                    // older version must not crush colours on playback.
                     ColorRange = ColorRange.Limited,
                     ColorFormat = _settings.Current.Encoding.ColorFormat
                 };
@@ -125,7 +115,6 @@ namespace Clipard.App
 
             if (IsRecording)
             {
-                // Finalising the recording can take a moment; the user asked to stop everything.
                 try
                 {
                     StopRecordingAsync().GetAwaiter().GetResult();
@@ -170,8 +159,6 @@ namespace Clipard.App
             var configuration = BuildConfiguration(frames[0].Width, frames[0].Height, settings.Encoding, plan);
             var path = BuildOutputPath();
 
-            // Sound for the same stretch of time as the drained frames. The
-            // buffer pads with silence where it does not reach back far enough.
             byte[] clipAudio = null;
             var audioStart = frames[0].Timestamp;
             if (configuration.AudioEnabled && settings.Audio.AudioInClips)
@@ -358,7 +345,6 @@ namespace Clipard.App
         public string HotkeyText => Hotkeys.Format(_settings.Current.Ui.ClipHotkeyModifiers, _settings.Current.Ui.ClipHotkeyKey);
         public string RecordHotkeyText => Hotkeys.Format(_settings.Current.Ui.RecordHotkeyModifiers, _settings.Current.Ui.RecordHotkeyKey);
 
-        /// <summary>Plays the configured clip sound. ClipSounds never throws.</summary>
         public void PlayClipSound()
         {
             var ui = _settings.Current.Ui;
@@ -410,12 +396,6 @@ namespace Clipard.App
             int width, height;
             if (settings.OutputWidth > 0 && settings.OutputHeight > 0 && sourceWidth > 0 && sourceHeight > 0)
             {
-                // OBS-style output resolution: fit the source inside the chosen
-                // output box, keeping aspect ratio, never distorting it.
-                // Never enlarge: if the box is bigger than the capture (say a
-                // 720p game window with a 1920x1080 preset), output stays at
-                // the native capture size. Enlarging adds no detail and just
-                // makes the clip look soft/pixelly when played back.
                 double fit = Math.Min(1.0, Math.Min(settings.OutputWidth / (double)sourceWidth,
                                       settings.OutputHeight / (double)sourceHeight));
                 width = Even(Math.Max(2, (int)Math.Round(sourceWidth * fit)));
@@ -437,7 +417,7 @@ namespace Clipard.App
                 KeyframeIntervalSeconds = settings.KeyframeIntervalSeconds,
                 Codec = plan.Codec,
                 ColorSpace = settings.ColorSpace,
-                ColorRange = ColorRange.Limited, // see StartCapture: unlabelled files must be Limited
+                ColorRange = ColorRange.Limited,
                 ColorFormat = settings.ColorFormat,
                 DownscaleFilter = settings.DownscaleFilter,
                 AudioEnabled = AudioRequested,
@@ -445,7 +425,6 @@ namespace Clipard.App
             }.Validate();
         }
 
-        /// <summary>One-line summary of the next clip's size, rate and colour, for the Home page.</summary>
         public string OutputSummary
         {
             get
@@ -498,7 +477,6 @@ namespace Clipard.App
             _audioReplay.Configure(TimeSpan.FromSeconds(replay.BufferSeconds));
         }
 
-        /// <summary>Whether the audio settings ask for a sound track at all.</summary>
         public bool AudioRequested
         {
             get
@@ -582,9 +560,6 @@ namespace Clipard.App
         {
             _library = new ClipLibrary(_settings.Current.Output.Folder);
             ConfigureReplay();
-            // Audio toggles and volumes apply to the running capture at once.
-            // While a recording is live, leave the running devices alone so
-            // the file never gets a mid-stream format change.
             if (IsCapturing && !IsRecording) StartAudio();
             RaiseState();
         }
@@ -620,7 +595,6 @@ namespace Clipard.App
             }
             catch
             {
-                // A locked partial file is not worth another error dialog.
             }
         }
 
