@@ -2,11 +2,6 @@ using System;
 
 namespace Clipard.Capture.Audio
 {
-    /// <summary>
-    /// One slice of mixed audio: 48 kHz, stereo, 16-bit little-endian PCM.
-    /// Timestamps use the same clock as captured video frames, so the encoder
-    /// can line the two streams up without guessing.
-    /// </summary>
     public sealed class AudioBlock
     {
         public AudioBlock(byte[] data, TimeSpan timestamp, TimeSpan duration)
