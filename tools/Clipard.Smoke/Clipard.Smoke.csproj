@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Clipard.Smoke</AssemblyName>
+    <RootNamespace>Clipard.Smoke</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Clipard.Core\Clipard.Core.csproj" />
+    <ProjectReference Include="..\..\src\Clipard.Capture\Clipard.Capture.csproj" />
+    <ProjectReference Include="..\..\src\Clipard.Encoding\Clipard.Encoding.csproj" />
+  </ItemGroup>
+</Project>

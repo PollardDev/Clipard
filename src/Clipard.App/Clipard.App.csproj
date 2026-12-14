@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>Clipard.App</RootNamespace>
+    <AssemblyName>Clipard</AssemblyName>
+    <PlatformTarget>x64</PlatformTarget>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\clipard.ico</ApplicationIcon>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Clipard.Core\Clipard.Core.csproj" />
+    <ProjectReference Include="..\Clipard.Capture\Clipard.Capture.csproj" />
+    <ProjectReference Include="..\Clipard.Encoding\Clipard.Encoding.csproj" />
+  </ItemGroup>
+
+</Project>
