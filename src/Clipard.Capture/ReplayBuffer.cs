@@ -4,11 +4,6 @@ using System.Linq;
 
 namespace Clipard.Capture
 {
-    /// <summary>
-    /// The instant-replay memory: a queue of NV12 frames bounded by both a
-    /// duration and a hard memory budget. When either limit is exceeded the
-    /// oldest frame is returned to the pool, so memory never runs away.
-    /// </summary>
     public sealed class ReplayBuffer : IDisposable
     {
         private readonly object _gate = new object();
@@ -88,10 +83,6 @@ namespace Clipard.Capture
             }
         }
 
-        /// <summary>
-        /// Removes every buffered frame and hands ownership to the caller
-        /// (used by the exporter). Capture can continue immediately.
-        /// </summary>
         public IReadOnlyList<VideoFrame> Drain()
         {
             lock (_gate)
@@ -142,7 +133,6 @@ namespace Clipard.Capture
             return Math.Max(0, (_newestEnd - first.Timestamp).TotalSeconds);
         }
 
-        /// <summary>How many seconds fit in a memory budget at a given frame size and rate.</summary>
         public static double EstimateSeconds(int width, int height, int fps, long budgetBytes)
         {
             long frameBytes = VideoFrame.Nv12Size(width, height);
