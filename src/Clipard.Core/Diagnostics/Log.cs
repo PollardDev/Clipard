@@ -14,10 +14,6 @@ namespace Clipard.Core.Diagnostics
         Error
     }
 
-    /// <summary>
-    /// Small, thread-safe, rolling file log. Clipard writes here instead of
-    /// ever showing a raw stack trace to the user.
-    /// </summary>
     public static class Log
     {
         private static readonly object Gate = new object();
@@ -72,7 +68,6 @@ namespace Clipard.Core.Diagnostics
                 }
                 catch
                 {
-                    // Logging must never take the app down.
                 }
             }
 
@@ -82,7 +77,6 @@ namespace Clipard.Core.Diagnostics
             }
             catch
             {
-                // A broken subscriber is not allowed to break logging.
             }
         }
     }
