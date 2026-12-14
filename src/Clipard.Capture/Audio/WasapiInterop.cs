@@ -3,12 +3,6 @@ using System.Runtime.InteropServices;
 
 namespace Clipard.Capture.Audio
 {
-    /// <summary>
-    /// The small slice of WASAPI needed for shared-mode capture: enumerate the
-    /// default endpoints, open a client, and pull packet buffers. Keeping this
-    /// local avoids a media library dependency for a feature the OS already
-    /// provides.
-    /// </summary>
     internal static class WasapiInterop
     {
         public const int ShareModeShared = 0;
@@ -68,7 +62,6 @@ namespace Clipard.Capture.Audio
             int Item(uint index, out IMMDevice device);
         }
 
-        /// <summary>IPropertyStore (propsys.h). Only GetValue is used (device friendly names).</summary>
         [ComImport]
         [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
         [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -104,7 +97,7 @@ namespace Clipard.Capture.Audio
             public ushort Reserved1;
             public ushort Reserved2;
             public ushort Reserved3;
-            public IntPtr Value; // VT_LPWSTR (31) pointer lives here
+            public IntPtr Value;
         }
 
         [DllImport("ole32.dll")]
