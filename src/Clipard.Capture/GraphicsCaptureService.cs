@@ -14,12 +14,6 @@ using D3D11Device = SharpDX.Direct3D11.Device;
 
 namespace Clipard.Capture
 {
-    /// <summary>
-    /// Owns one Windows.Graphics.Capture session. Frames arrive on a
-    /// free-threaded WinRT callback, are copied to a staging texture, converted
-    /// to NV12, and handed to the subscriber. All GPU and WinRT objects live
-    /// and die under one lock.
-    /// </summary>
     public sealed class GraphicsCaptureService : IDisposable
     {
         private readonly object _gate = new object();
@@ -44,23 +38,13 @@ namespace Clipard.Capture
         private double _latencyEmaMs;
         private long _droppedFrames;
 
-        // Capture cadence + colour conversion, fixed when the session starts.
         private int _targetFrameRate;
         private ColorSpace _colorSpace = ColorSpace.BT709;
         private ColorRange _colorRange = ColorRange.Limited;
         private ColorFormat _colorFormat = ColorFormat.NV12;
         private double _lastMediaSeconds = double.NegativeInfinity;
-        // Media-time deadline for the next frame we keep. Advancing this by
-        // exactly one target interval (instead of measuring from the last kept
-        // frame) keeps the average on target on non-60 Hz displays: on a
-        // 99 Hz source the old 0.9 x interval rule locked onto every second
-        // frame and delivered 49.5 fps instead of 60.
         private double _nextDueMediaSeconds = double.NegativeInfinity;
 
-        // Rolling two-second window of emitted-frame arrival times. The old
-        // one-second block counter only updated when a frame arrived, so the
-        // meter froze at a stale value and then jumped when frames resumed;
-        // computing from this window in GetSnapshot decays smoothly instead.
         private readonly System.Collections.Generic.Queue<double> _arrivalTimes =
             new System.Collections.Generic.Queue<double>();
         private double _fpsWindowStart;
@@ -79,7 +63,6 @@ namespace Clipard.Capture
             get { lock (_gate) return _target; }
         }
 
-        /// <summary>Elapsed time on the capture clock; video frame timestamps use this.</summary>
         public TimeSpan ClockElapsed => _clock.Elapsed;
 
         public int FrameWidth { get { lock (_gate) return _width; } }
@@ -136,13 +119,8 @@ namespace Clipard.Capture
                     _height = Math.Max(2, size.Height & ~1);
                     _bufferPool = new FrameBufferPool(VideoFrame.Nv12Size(_width, _height));
 
-                    // The frame pool must be created with the even, processed size
-                    // so frame content sizes line up with the buffer/frame dims.
                     var poolSize = new Windows.Graphics.SizeInt32 { Width = _width, Height = _height };
 
-                    // Six buffers (was three): under game load the callback
-                    // can be delayed past a vsync, and a deeper pool absorbs
-                    // that instead of Windows dropping frames at the source.
                     _framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
                         _winRtDevice,
                         DirectXPixelFormat.B8G8R8A8UIntNormalized,
@@ -245,7 +223,7 @@ namespace Clipard.Capture
             if (_winRtDevice != null)
             {
                 try { Marshal.ReleaseComObject(_winRtDevice); }
-                catch { /* The RCW may already be gone. */ }
+                catch { }
                 _winRtDevice = null;
             }
 
@@ -272,7 +250,6 @@ namespace Clipard.Capture
             }
             catch (SharpDX.SharpDXException)
             {
-                // Windows 7 and some drivers do not expose feature level 11.1.
                 return new D3D11Device(
                     SharpDX.Direct3D.DriverType.Hardware,
                     DeviceCreationFlags.BgraSupport,
@@ -322,31 +299,19 @@ namespace Clipard.Capture
 
                         var content = frame.ContentSize;
                         if (content.Width <= 0 || content.Height <= 0) return;
-                        if (content.Width % 2 != 0 || content.Height % 2 != 0) return; // NV12 needs even dimensions
+                        if (content.Width % 2 != 0 || content.Height % 2 != 0) return;
 
                         int width = content.Width & ~1;
                         int height = content.Height & ~1;
                         if (width != _width || height != _height)
                         {
                             RecreatePool(content);
-                            // Adopt the new size and keep this frame: dropping
-                            // every frame of a resized capture starved the
-                            // replay buffer and collapsed the frame rate.
                             if (_width != width || _height != height) return;
                         }
 
-                        // Cadence cap (OBS-style FPS): when the source runs faster
-                        // than the target rate, skip the frame before any GPU
-                        // readback or colour conversion. A deadline scheduler
-                        // that advances one interval per kept frame averages the
-                        // exact target rate on any refresh rate (60 Hz, 99 Hz,
-                        // 120 Hz, 144 Hz); the old "since the last kept frame"
-                        // check quantised a 99 Hz source down to 49.5 fps.
                         if (_targetFrameRate > 0)
                         {
                             double mediaSeconds = frame.SystemRelativeTime.TotalSeconds;
-                            // A missing or frozen source timestamp must not
-                            // starve capture; only pace monotonically rising time.
                             if (double.IsNegativeInfinity(_lastMediaSeconds) || mediaSeconds > _lastMediaSeconds)
                             {
                                 double interval = 1.0 / _targetFrameRate;
@@ -354,17 +319,12 @@ namespace Clipard.Capture
                                 {
                                     _nextDueMediaSeconds = mediaSeconds;
                                 }
-                                // A small early tolerance absorbs compositor
-                                // jitter without letting a fast source pass two
-                                // frames back to back.
                                 if (mediaSeconds < _nextDueMediaSeconds - interval * 0.35)
                                 {
                                     _lastMediaSeconds = mediaSeconds;
                                     return;
                                 }
                                 _nextDueMediaSeconds += interval;
-                                // After a stall, resynchronise instead of trying
-                                // to catch up with a burst of frames.
                                 if (mediaSeconds > _nextDueMediaSeconds + interval)
                                 {
                                     _nextDueMediaSeconds = mediaSeconds + interval;
@@ -493,7 +453,6 @@ namespace Clipard.Capture
             }
 
             _staging?.Dispose();
-            // NV12 needs even dimensions; use the source size as given.
             _staging = new Texture2D(_device, new Texture2DDescription
             {
                 Width = source.Width,
@@ -523,9 +482,6 @@ namespace Clipard.Capture
             }
         }
 
-        // Caller holds _gate. Frames in the trailing two-second window divided
-        // by the window length actually observed, so the value decays toward
-        // zero during a stall instead of freezing at the last block average.
         private double ComputeCaptureFps()
         {
             if (_arrivalTimes.Count < 2) return 0;
@@ -569,7 +525,6 @@ namespace Clipard.Capture
             Frame = frame;
         }
 
-        /// <summary>The subscriber owns this frame and must dispose it.</summary>
         public VideoFrame Frame { get; }
     }
 
