@@ -5,7 +5,6 @@ using Clipard.Core.Diagnostics;
 
 namespace Clipard.Capture.Audio
 {
-    /// <summary>One selectable WASAPI endpoint (speakers/headphones or microphone).</summary>
     public sealed class AudioDeviceInfo
     {
         public AudioDeviceInfo(string id, string name, bool isDefault)
@@ -15,7 +14,6 @@ namespace Clipard.Capture.Audio
             IsDefault = isDefault;
         }
 
-        /// <summary>Stable Windows endpoint id. Empty is never used here; the UI uses "" itself for "Windows default".</summary>
         public string Id { get; }
 
         public string FriendlyName { get; }
@@ -25,26 +23,18 @@ namespace Clipard.Capture.Audio
         public override string ToString() => FriendlyName;
     }
 
-    /// <summary>
-    /// Lists active output (render) and input (capture) endpoints with their
-    /// friendly names, so Settings can offer a real device picker for both
-    /// desktop/game sound and the microphone. Call on the UI thread (STA).
-    /// </summary>
     public static class AudioDeviceEnumerator
     {
-        private const int DataFlowRender = 0;   // speakers / headphones: loopback captures these
-        private const int DataFlowCapture = 1;  // microphones
+        private const int DataFlowRender = 0;
+        private const int DataFlowCapture = 1;
         private const int DeviceStateActive = 1;
         private const int RoleConsole = 0;
 
-        // PKEY_Device_FriendlyName (devpkey.h): fmtid A45C254E-DF1C-4EFD-8020-67D146A850E0, pid 14.
         private static readonly Guid FriendlyNameFormat = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
         private const int FriendlyNameProperty = 14;
 
-        /// <summary>Active output devices (what desktop/game sound is captured from). Default first.</summary>
         public static List<AudioDeviceInfo> GetOutputDevices() => GetDevices(DataFlowRender);
 
-        /// <summary>Active input devices (microphones). Default first.</summary>
         public static List<AudioDeviceInfo> GetInputDevices() => GetDevices(DataFlowCapture);
 
         private static List<AudioDeviceInfo> GetDevices(int dataFlow)
@@ -112,7 +102,7 @@ namespace Clipard.Capture.Audio
         private static string GetFriendlyName(WasapiInterop.IMMDevice device)
         {
             IntPtr storePtr;
-            int hr = device.OpenPropertyStore(0, out storePtr); // STGM_READ
+            int hr = device.OpenPropertyStore(0, out storePtr);
             if (hr < 0 || storePtr == IntPtr.Zero) return null;
             var store = (WasapiInterop.IPropertyStore)Marshal.GetTypedObjectForIUnknown(storePtr, typeof(WasapiInterop.IPropertyStore));
             try
@@ -120,7 +110,7 @@ namespace Clipard.Capture.Audio
                 var key = new WasapiInterop.PropertyKey { FormatId = FriendlyNameFormat, PropertyId = FriendlyNameProperty };
                 WasapiInterop.PropVariant value;
                 hr = store.GetValue(ref key, out value);
-                if (hr < 0 || value.VariantType != 31 || value.Value == IntPtr.Zero) return null; // 31 = VT_LPWSTR
+                if (hr < 0 || value.VariantType != 31 || value.Value == IntPtr.Zero) return null;
                 string name = Marshal.PtrToStringUni(value.Value);
                 WasapiInterop.PropVariantClear(ref value);
                 return name;
