@@ -4,11 +4,6 @@ using System.Linq;
 
 namespace Clipard.Capture.Audio
 {
-    /// <summary>
-    /// Keeps the last stretch of mixed audio for instant clips, bounded by
-    /// duration the same way ReplayBuffer bounds frames. Audio is tiny next
-    /// to video (about 5.8 MB for 30 s), so one time limit is enough.
-    /// </summary>
     public sealed class AudioReplayBuffer
     {
         private readonly object _gate = new object();
@@ -62,11 +57,6 @@ namespace Clipard.Capture.Audio
             }
         }
 
-        /// <summary>
-        /// Copies the audio that overlaps [from, to] into one contiguous PCM
-        /// buffer, padded with silence at the start when the buffer does not
-        /// reach back that far, so it lines up with the video timeline.
-        /// </summary>
         public byte[] Slice(TimeSpan from, TimeSpan to)
         {
             if (to <= from) return Array.Empty<byte>();
@@ -115,7 +105,6 @@ namespace Clipard.Capture.Audio
             return trimmed;
         }
 
-        /// <summary>Removes every block and hands ownership to the caller.</summary>
         public IReadOnlyList<AudioBlock> Drain()
         {
             lock (_gate)
