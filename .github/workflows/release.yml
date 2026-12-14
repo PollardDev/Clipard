@@ -1,0 +1,56 @@
+name: Release
+
+# Push a tag like v0.1.0 (after bumping version.txt and AppInfo.Version)
+# and this builds Clipard, packages it as Clipard.zip and publishes a
+# GitHub release. The app always downloads the newest release from:
+#   https://github.com/PollardDev/Clipard/releases/latest/download/Clipard.zip
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Restore packages
+        run: msbuild Clipard.sln -t:restore -p:Configuration=Release
+
+      - name: Build Clipard
+        run: msbuild src/Clipard.App/Clipard.App.csproj -p:Configuration=Release -p:Platform=x64
+
+      - name: Package the app
+        shell: pwsh
+        run: |
+          $out = "src/Clipard.App/bin/Release/net48"
+          if (-not (Test-Path "$out/Clipard.exe")) { throw "Clipard.exe was not built" }
+          # Ship the app files only; drop symbols to keep the download small.
+          Get-ChildItem $out -Include *.pdb -Recurse | Remove-Item -Force
+          Compress-Archive -Path "$out/*" -DestinationPath Clipard.zip -Force
+
+      - name: Check version.txt matches the tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}" -replace '^v', ''
+          $declared = (Get-Content version.txt -Raw).Trim()
+          if ($tag -ne $declared) {
+            throw "Tag $tag does not match version.txt ($declared). Bump both together."
+          }
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" Clipard.zip `
+            --title "Clipard ${{ github.ref_name }}" `
+            --generate-notes

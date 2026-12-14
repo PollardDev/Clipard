@@ -10,7 +10,20 @@ namespace Clipard.Core
     {
         public const string Name = "Clipard";
         public const string Tagline = "Instant game clips, without the overhead.";
-        public const string Version = "1.0.0";
+        public const string Version = "0.1.0";
+
+        /// <summary>GitHub owner/repo that holds version.txt and the releases (see VERSIONING.md).</summary>
+        public const string GitHubOwnerRepo = "PollardDev/Clipard";
+
+        public const string RepositoryUrl = "https://github.com/" + GitHubOwnerRepo;
+
+        /// <summary>Raw version.txt on the main branch: a single line with the latest version number.</summary>
+        public const string LatestVersionUrl = "https://raw.githubusercontent.com/" + GitHubOwnerRepo + "/main/version.txt";
+
+        /// <summary>GitHub's latest-release download link for the update package (Clipard.zip asset).</summary>
+        public const string LatestReleaseDownloadUrl = RepositoryUrl + "/releases/latest/download/Clipard.zip";
+
+        public const string LatestReleasePageUrl = RepositoryUrl + "/releases/latest";
 
         public static string DataFolder
         {
