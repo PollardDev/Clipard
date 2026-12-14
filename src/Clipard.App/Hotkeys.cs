@@ -3,7 +3,6 @@ using Clipard.Core.Models;
 
 namespace Clipard.App
 {
-    /// <summary>Formats and captures global hotkey combos stored in UiSettings.</summary>
     public static class Hotkeys
     {
         public static string Format(int modifiers, int virtualKey)
@@ -51,7 +50,6 @@ namespace Clipard.App
             }
         }
 
-        /// <summary>Live-capture name for one held key, keeping left/right modifiers apart (L-Alt, R-Ctrl...).</summary>
         public static string PreviewKeyName(int virtualKey)
         {
             switch (virtualKey)
@@ -71,7 +69,6 @@ namespace Clipard.App
             }
         }
 
-        /// <summary>Uppercase, spaced form for pills: Ctrl+Alt+C becomes CTRL + ALT + C.</summary>
         public static string FormatSpaced(int modifiers, int virtualKey)
         {
             return Format(modifiers, virtualKey).ToUpperInvariant().Replace("+", " + ");
