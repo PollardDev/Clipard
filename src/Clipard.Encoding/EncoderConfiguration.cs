@@ -3,9 +3,6 @@ using Clipard.Core.Models;
 
 namespace Clipard.Encoding
 {
-    /// <summary>
-    /// Everything the MP4 writer needs to know about one output stream.
-    /// </summary>
     public sealed class EncoderConfiguration
     {
         public int Width { get; set; } = 1920;
@@ -19,10 +16,8 @@ namespace Clipard.Encoding
         public ColorFormat ColorFormat { get; set; } = ColorFormat.NV12;
         public DownscaleFilter DownscaleFilter { get; set; } = DownscaleFilter.Bilinear;
 
-        /// <summary>Write a mixed AAC audio track (48 kHz stereo) next to the video.</summary>
         public bool AudioEnabled { get; set; }
 
-        /// <summary>AAC bitrate in kbps used when AudioEnabled.</summary>
         public int AudioBitrateKbps { get; set; } = 192;
 
         public int AudioBitrateBitsPerSecond => Math.Max(64000, AudioBitrateKbps * 1000);
