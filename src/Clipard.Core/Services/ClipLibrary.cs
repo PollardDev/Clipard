@@ -8,10 +8,6 @@ using Newtonsoft.Json;
 
 namespace Clipard.Core.Services
 {
-    /// <summary>
-    /// The on-disk clip library. Each video can have a tiny JSON sidecar with
-    /// metadata so the list stays instant even with hundreds of clips.
-    /// </summary>
     public sealed class ClipLibrary
     {
         private readonly string _folder;
