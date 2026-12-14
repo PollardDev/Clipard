@@ -4,10 +4,6 @@ using Clipard.Core.Models;
 
 namespace Clipard.Encoding
 {
-    /// <summary>
-    /// The honest plan for one encode: which encoder we expect, which codec
-    /// will actually be used, and a short note when a preference cannot be met.
-    /// </summary>
     public sealed class EncoderPlan
     {
         public EncoderCapability Capability { get; set; }
