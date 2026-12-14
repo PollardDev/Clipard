@@ -12,7 +12,9 @@ namespace Clipard.App.Controls
         public Pill()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
             FillColor = Theme.Theme.AccentDim;
             TextColor = Theme.Theme.Accent;
             Font = Theme.Theme.Body(8f, FontStyle.Bold);
@@ -21,7 +23,13 @@ namespace Clipard.App.Controls
 
         public Color FillColor { get; set; }
         public Color TextColor { get; set; }
-        public int CornerRadius { get; set; } = 11;
+        private int _cornerRadius = 11;
+
+        public int CornerRadius
+        {
+            get => _cornerRadius;
+            set { _cornerRadius = value; Theme.Theme.RoundRegion(this, _cornerRadius); Invalidate(); }
+        }
 
         public override string Text
         {
@@ -51,6 +59,12 @@ namespace Clipard.App.Controls
         {
             base.OnFontChanged(e);
             AutoWidth();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            Theme.Theme.RoundRegion(this, _cornerRadius);
         }
 
         protected override void OnPaint(PaintEventArgs e)

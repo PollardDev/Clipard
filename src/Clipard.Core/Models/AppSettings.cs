@@ -11,23 +11,27 @@ namespace Clipard.Core.Models
     /// </summary>
     public sealed class AppSettings
     {
-        public const int CurrentVersion = 1;
+        // 2: audio capture settings added; "Hard pop click" clip sound removed.
+        public const int CurrentVersion = 2;
 
         public int Version { get; set; } = CurrentVersion;
         public CaptureSettings Capture { get; set; } = new CaptureSettings();
         public EncodingSettings Encoding { get; set; } = new EncodingSettings();
         public ReplaySettings Replay { get; set; } = new ReplaySettings();
         public OutputSettings Output { get; set; } = new OutputSettings();
+        public AudioSettings Audio { get; set; } = new AudioSettings();
         public UiSettings Ui { get; set; } = new UiSettings();
         public ThemeSettings Theme { get; set; } = new ThemeSettings();
 
         public AppSettings Normalize()
         {
+            int previousVersion = Version;
             Version = CurrentVersion;
             Capture = Capture ?? new CaptureSettings();
             Encoding = Encoding ?? new EncodingSettings();
             Replay = Replay ?? new ReplaySettings();
             Output = Output ?? new OutputSettings();
+            Audio = Audio ?? new AudioSettings();
             Ui = Ui ?? new UiSettings();
             Theme = Theme ?? new ThemeSettings();
 
@@ -35,8 +39,25 @@ namespace Clipard.Core.Models
             Encoding.Normalize();
             Replay.Normalize();
             Output.Normalize();
+            Audio.Normalize();
             Ui.Normalize();
+            if (previousVersion < 2) MigrateClipSound(previousVersion);
             return this;
+        }
+
+        /// <summary>
+        /// Version 1 had an extra clip sound (HardPopClick = 2) between Bubble
+        /// popping and Digital quick tone. The member is gone, so every sound
+        /// after it moves down by one; without this shift a saved
+        /// Confirmation tone would silently become Digital quick tone.
+        /// </summary>
+        private void MigrateClipSound(int previousVersion)
+        {
+            int sound = (int)Ui.ClipSound;
+            if (previousVersion < 2 && sound >= 2)
+            {
+                Ui.ClipSound = (ClipSoundKind)Math.Max(0, sound - 1);
+            }
         }
 
         public AppSettings Clone()
@@ -198,6 +219,60 @@ namespace Clipard.Core.Models
         }
     }
 
+    /// <summary>
+    /// Desktop-audio (and optional microphone) capture, mixed into one stereo
+    /// track inside the MP4. OBS-style: game sound plus an optional mic, with
+    /// independent volume for each.
+    /// </summary>
+    public sealed class AudioSettings
+    {
+        /// <summary>Master switch for sound in clips and recordings.</summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>Capture what the PC plays (game, movie, music).</summary>
+        public bool CaptureSystemAudio { get; set; } = true;
+
+        /// <summary>System-audio level, percent. 100 keeps the file's own level.</summary>
+        public int SystemVolumePercent { get; set; } = 100;
+
+        /// <summary>
+        /// Desktop/game sound device id (the output endpoint to loop back).
+        /// Empty means the Windows default output device.
+        /// </summary>
+        public string SystemAudioDevice { get; set; } = string.Empty;
+
+        /// <summary>Capture the microphone as well.</summary>
+        public bool CaptureMicrophone { get; set; }
+
+        /// <summary>Microphone (input) device id. Empty means the Windows default device.</summary>
+        public string MicrophoneDevice { get; set; } = string.Empty;
+
+        /// <summary>Microphone level, percent.</summary>
+        public int MicrophoneVolumePercent { get; set; } = 100;
+
+        /// <summary>Include audio in instant clips saved from the replay buffer.</summary>
+        public bool AudioInClips { get; set; } = true;
+
+        /// <summary>AAC bitrate for the recorded sound track, kbps (64-320).</summary>
+        public int AudioBitrateKbps { get; set; } = 192;
+
+        public void Normalize()
+        {
+            SystemAudioDevice = SystemAudioDevice ?? string.Empty;
+            MicrophoneDevice = MicrophoneDevice ?? string.Empty;
+            SystemVolumePercent = ClampPercent(SystemVolumePercent);
+            MicrophoneVolumePercent = ClampPercent(MicrophoneVolumePercent);
+            AudioBitrateKbps = AudioBitrateKbps < 64 ? 64 : AudioBitrateKbps > 320 ? 320 : AudioBitrateKbps;
+            // Nothing to capture with both sources off.
+            if (!CaptureSystemAudio && !CaptureMicrophone) CaptureSystemAudio = true;
+        }
+
+        private static int ClampPercent(int value)
+        {
+            return value < 0 ? 0 : value > 200 ? 200 : value;
+        }
+    }
+
     public sealed class UiSettings
     {
         public bool ShowPerformanceGraph { get; set; } = true;
@@ -205,17 +280,115 @@ namespace Clipard.Core.Models
         public bool RunInBackground { get; set; } = true;
         public string LastPage { get; set; } = "Home";
 
+        /// <summary>
+        /// Settings page mode: "Basic" shows only everyday choices,
+        /// "Advanced" shows every row including colour, encoder internals
+        /// and custom theme hex values.
+        /// </summary>
+        public string SettingsMode { get; set; } = "Basic";
+
+        /// <summary>Smooth UI motion (toggle slides, smooth scrolling). Off keeps everything instant.</summary>
+        public bool AnimationsEnabled { get; set; } = true;
+
+        /// <summary>Sound played when clipping. Soap bubble by default.</summary>
+        public ClipSoundKind ClipSound { get; set; } = ClipSoundKind.SoapBubble;
+
+        /// <summary>
+        /// Clip-sound volume, percent of the file's own level. The supplied
+        /// sounds are loud, so the default is turned well down.
+        /// </summary>
+        public int ClipSoundVolumePercent { get; set; } = 20;
+
+        // Global hotkeys, stored as Windows virtual-key codes plus modifier
+        // bits (Alt=1, Ctrl=2, Shift=4, Win=8). Defaults: Ctrl+Alt+C clips,
+        // Ctrl+Alt+R records. Letters are 0x41-0x5A, digits 0x30-0x39,
+        // F1-F12 are 0x70-0x7B.
+        public const int HotkeyModAlt = 1;
+        public const int HotkeyModControl = 2;
+        public const int HotkeyModShift = 4;
+        public const int HotkeyModWin = 8;
+        public const int DefaultHotkeyModifiers = HotkeyModControl | HotkeyModAlt;
+
+        public int ClipHotkeyModifiers { get; set; } = DefaultHotkeyModifiers;
+        public int ClipHotkeyKey { get; set; } = 0x43; // C
+        public int RecordHotkeyModifiers { get; set; } = DefaultHotkeyModifiers;
+        public int RecordHotkeyKey { get; set; } = 0x52; // R
+
         public void Normalize()
         {
             LastPage = string.IsNullOrWhiteSpace(LastPage) ? "Home" : LastPage;
+            if (!string.Equals(SettingsMode, "Advanced", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(SettingsMode, "Basic", StringComparison.OrdinalIgnoreCase))
+            {
+                SettingsMode = "Basic";
+            }
+            else
+            {
+                SettingsMode = string.Equals(SettingsMode, "Advanced", StringComparison.OrdinalIgnoreCase) ? "Advanced" : "Basic";
+            }
+            if (!Enum.IsDefined(typeof(ClipSoundKind), ClipSound)) ClipSound = ClipSoundKind.SoapBubble;
+            ClipSoundVolumePercent = ClipSoundVolumePercent < 0 ? 0
+                : ClipSoundVolumePercent > 100 ? 100 : ClipSoundVolumePercent;
+
+            ClipHotkeyModifiers = NormalizeModifiers(ClipHotkeyModifiers);
+            RecordHotkeyModifiers = NormalizeModifiers(RecordHotkeyModifiers);
+            if (!IsUsableKey(ClipHotkeyKey)) ClipHotkeyKey = 0x43;
+            if (!IsUsableKey(RecordHotkeyKey)) RecordHotkeyKey = 0x52;
+            if (ClipHotkeyModifiers == RecordHotkeyModifiers && ClipHotkeyKey == RecordHotkeyKey)
+            {
+                // Same combo twice: keep the clip one, put recording back on its default.
+                RecordHotkeyModifiers = DefaultHotkeyModifiers;
+                RecordHotkeyKey = 0x52;
+                if (ClipHotkeyModifiers == RecordHotkeyModifiers && ClipHotkeyKey == RecordHotkeyKey)
+                {
+                    ClipHotkeyModifiers = DefaultHotkeyModifiers;
+                    ClipHotkeyKey = 0x43;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Levels for modifier bits. Zero modifiers is allowed on purpose:
+        /// pressing one key on its own (an F key, say) can be the whole
+        /// hotkey. The capture UI warns before such a silent letter hotkey
+        /// is saved, since it would fire while typing that letter.
+        /// </summary>
+        public static bool IsUsableKey(int virtualKey)
+        {
+            return (virtualKey >= 0x41 && virtualKey <= 0x5A)      // A-Z
+                || (virtualKey >= 0x30 && virtualKey <= 0x39)      // 0-9
+                || (virtualKey >= 0x60 && virtualKey <= 0x69)      // numpad 0-9
+                || (virtualKey >= 0x70 && virtualKey <= 0x87)      // F1-F24
+                || virtualKey == 0x20                              // Space
+                || virtualKey == 0x2D                              // Insert
+                || virtualKey == 0x2E                              // Delete
+                || virtualKey == 0x24                              // Home
+                || virtualKey == 0x23                              // End
+                || virtualKey == 0x21                              // Page Up
+                || virtualKey == 0x22                              // Page Down
+                || virtualKey == 0x25 || virtualKey == 0x26        // Left, Up
+                || virtualKey == 0x27 || virtualKey == 0x28        // Right, Down
+                || (virtualKey >= 0xBA && virtualKey <= 0xBF)      // ; = , - . /
+                || virtualKey == 0xC0                              // `
+                || (virtualKey >= 0xDB && virtualKey <= 0xDE);     // [ \ ] '
+        }
+
+        private static int NormalizeModifiers(int modifiers)
+        {
+            return modifiers & (HotkeyModAlt | HotkeyModControl | HotkeyModShift | HotkeyModWin);
         }
     }
 
     /// <summary>
-    /// Optional custom theme colors as "#RRGGBB" strings. Null or empty means "use the default".
+    /// <summary>
+    /// Named palette preset (see Theme.Presets in the app) plus optional
+    /// custom color overrides as "#RRGGBB" strings. Null or empty override
+    /// fields keep the preset's color for that part.
     /// </summary>
     public sealed class ThemeSettings
     {
+        public string Preset { get; set; } = "Obsidian";
+
         public string Background { get; set; }
         public string Surface { get; set; }
         public string Accent { get; set; }

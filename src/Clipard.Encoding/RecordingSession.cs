@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using Clipard.Capture;
+using Clipard.Capture.Audio;
 using Clipard.Core.Diagnostics;
 
 namespace Clipard.Encoding
@@ -13,6 +14,8 @@ namespace Clipard.Encoding
         public long FramesWritten { get; set; }
         public long FramesDropped { get; set; }
         public TimeSpan Duration { get; set; }
+        public bool HasAudio { get; set; }
+        public long AudioBlocksWritten { get; set; }
     }
 
     /// <summary>
@@ -24,6 +27,8 @@ namespace Clipard.Encoding
     public sealed class RecordingSession : IDisposable
     {
         private readonly BlockingCollection<VideoFrame> _queue;
+        private readonly BlockingCollection<AudioBlock> _audioQueue;
+        private readonly Task _audioWriterTask;
 
         // Live recording must hold MFStartup for its whole lifetime. The clip
         // exporter wraps its own scope, but this path never did, so creating
@@ -38,6 +43,7 @@ namespace Clipard.Encoding
 
         private long _written;
         private long _dropped;
+        private long _audioDropped;
         private Exception _failure;
         private bool _stopping;
         private bool _disposed;
@@ -47,7 +53,10 @@ namespace Clipard.Encoding
             _path = path ?? throw new ArgumentNullException(nameof(path));
             _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
             _mfScope = new MediaFoundationScope();
-            _queue = new BlockingCollection<VideoFrame>(new ConcurrentQueue<VideoFrame>(), 16);
+            // 32 frames of slack (was 16) so a brief encoder stall under
+            // game/GPU load does not immediately drop captured frames.
+            _queue = new BlockingCollection<VideoFrame>(new ConcurrentQueue<VideoFrame>(), 32);
+            _audioQueue = new BlockingCollection<AudioBlock>(new ConcurrentQueue<AudioBlock>(), 300);
             // Live recording is saved to a file, not played live, so use the
             // encoder's full-quality mode (like clip export). The previous
             // low-latency default trades sharpness for latency nobody needs
@@ -55,9 +64,13 @@ namespace Clipard.Encoding
             _encoder = new Mp4Encoder(path, configuration, preferHardware, lowLatency: false);
             _writerTask = Task.Factory.StartNew(WriteLoop, CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            _audioWriterTask = Task.Factory.StartNew(WriteAudioLoop, CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
 
         public string Path => _path;
+        public bool HasAudio => _encoder.HasAudio;
+        public long AudioBlocksWritten => _encoder.AudioBlocksWritten;
         public long FramesWritten => Interlocked.Read(ref _written);
         public long FramesDropped => Interlocked.Read(ref _dropped);
 
@@ -86,6 +99,21 @@ namespace Clipard.Encoding
                 {
                     Interlocked.Increment(ref _dropped);
                     frame.Dispose();
+                }
+            }
+        }
+
+        /// <summary>Queues one mixed audio block. Dropped silently when the queue is full.</summary>
+        public void EnqueueAudio(AudioBlock block)
+        {
+            if (block == null || !_encoder.HasAudio) return;
+
+            lock (_gate)
+            {
+                if (_stopping || _disposed) return;
+                if (!_audioQueue.TryAdd(block))
+                {
+                    Interlocked.Increment(ref _audioDropped);
                 }
             }
         }
@@ -138,6 +166,32 @@ namespace Clipard.Encoding
             }
         }
 
+        private void WriteAudioLoop()
+        {
+            try
+            {
+                foreach (var block in _audioQueue.GetConsumingEnumerable())
+                {
+                    try
+                    {
+                        if (_failure == null)
+                        {
+                            _encoder.WriteAudio(block);
+                        }
+                    }
+                    catch (Exception error)
+                    {
+                        _failure = _failure ?? error;
+                        Log.Error("Recording audio writer failed.", error);
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                _failure = _failure ?? error;
+            }
+        }
+
         public RecordingResult Stop()
         {
             lock (_gate)
@@ -145,9 +199,11 @@ namespace Clipard.Encoding
                 if (_stopping) throw new InvalidOperationException("Recording is already stopping.");
                 _stopping = true;
                 _queue.CompleteAdding();
+                _audioQueue.CompleteAdding();
             }
 
             _writerTask.Wait();
+            try { _audioWriterTask.Wait(); } catch (Exception error) { _failure = _failure ?? error; }
 
             if (_failure != null)
             {
@@ -156,12 +212,17 @@ namespace Clipard.Encoding
             }
 
             _encoder.FinalizeFile();
+            Log.Info("Recording finished: " + FramesWritten + " frames written, " + FramesDropped + " dropped, " +
+                     AudioBlocksWritten + " audio blocks (" + _audioDropped + " dropped), " +
+                     _encoder.Duration.TotalSeconds.ToString("0.0") + " s.");
             return new RecordingResult
             {
                 Path = _path,
                 FramesWritten = FramesWritten,
                 FramesDropped = FramesDropped,
-                Duration = _encoder.Duration
+                Duration = _encoder.Duration,
+                HasAudio = _encoder.HasAudio,
+                AudioBlocksWritten = AudioBlocksWritten
             };
         }
 
@@ -175,10 +236,12 @@ namespace Clipard.Encoding
                 {
                     _stopping = true;
                     try { _queue.CompleteAdding(); } catch { }
+                    try { _audioQueue.CompleteAdding(); } catch { }
                 }
             }
 
             try { _writerTask.Wait(TimeSpan.FromSeconds(3)); } catch { }
+            try { _audioWriterTask.Wait(TimeSpan.FromSeconds(3)); } catch { }
 
             while (_queue.TryTake(out var frame))
             {
@@ -188,6 +251,7 @@ namespace Clipard.Encoding
             _encoder.Dispose();
             _mfScope.Dispose();
             _queue.Dispose();
+            _audioQueue.Dispose();
         }
     }
 }

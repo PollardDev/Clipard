@@ -50,6 +50,12 @@ namespace Clipard.Capture
         private ColorRange _colorRange = ColorRange.Limited;
         private ColorFormat _colorFormat = ColorFormat.NV12;
         private double _lastMediaSeconds = double.NegativeInfinity;
+        // Media-time deadline for the next frame we keep. Advancing this by
+        // exactly one target interval (instead of measuring from the last kept
+        // frame) keeps the average on target on non-60 Hz displays: on a
+        // 99 Hz source the old 0.9 x interval rule locked onto every second
+        // frame and delivered 49.5 fps instead of 60.
+        private double _nextDueMediaSeconds = double.NegativeInfinity;
 
         // Rolling two-second window of emitted-frame arrival times. The old
         // one-second block counter only updated when a frame arrived, so the
@@ -72,6 +78,9 @@ namespace Clipard.Capture
         {
             get { lock (_gate) return _target; }
         }
+
+        /// <summary>Elapsed time on the capture clock; video frame timestamps use this.</summary>
+        public TimeSpan ClockElapsed => _clock.Elapsed;
 
         public int FrameWidth { get { lock (_gate) return _width; } }
         public int FrameHeight { get { lock (_gate) return _height; } }
@@ -131,10 +140,13 @@ namespace Clipard.Capture
                     // so frame content sizes line up with the buffer/frame dims.
                     var poolSize = new Windows.Graphics.SizeInt32 { Width = _width, Height = _height };
 
+                    // Six buffers (was three): under game load the callback
+                    // can be delayed past a vsync, and a deeper pool absorbs
+                    // that instead of Windows dropping frames at the source.
                     _framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
                         _winRtDevice,
                         DirectXPixelFormat.B8G8R8A8UIntNormalized,
-                        3,
+                        6,
                         poolSize);
                     _framePool.FrameArrived += OnFrameArrived;
 
@@ -146,6 +158,7 @@ namespace Clipard.Capture
                     _colorRange = settings.ColorRange;
                     _colorFormat = settings.ColorFormat;
                     _lastMediaSeconds = double.NegativeInfinity;
+                    _nextDueMediaSeconds = double.NegativeInfinity;
 
                     _lastTimestamp = TimeSpan.MinValue;
                     _arrivalTimes.Clear();
@@ -324,16 +337,38 @@ namespace Clipard.Capture
 
                         // Cadence cap (OBS-style FPS): when the source runs faster
                         // than the target rate, skip the frame before any GPU
-                        // readback or colour conversion. Converting every frame
-                        // of a 144 Hz source just to write 60 made the delivered
-                        // rate collapse under load instead of staying at 60.
+                        // readback or colour conversion. A deadline scheduler
+                        // that advances one interval per kept frame averages the
+                        // exact target rate on any refresh rate (60 Hz, 99 Hz,
+                        // 120 Hz, 144 Hz); the old "since the last kept frame"
+                        // check quantised a 99 Hz source down to 49.5 fps.
                         if (_targetFrameRate > 0)
                         {
                             double mediaSeconds = frame.SystemRelativeTime.TotalSeconds;
-                            double interval = 1.0 / _targetFrameRate;
-                            if (mediaSeconds - _lastMediaSeconds < interval * 0.9)
+                            // A missing or frozen source timestamp must not
+                            // starve capture; only pace monotonically rising time.
+                            if (double.IsNegativeInfinity(_lastMediaSeconds) || mediaSeconds > _lastMediaSeconds)
                             {
-                                return;
+                                double interval = 1.0 / _targetFrameRate;
+                                if (double.IsNegativeInfinity(_nextDueMediaSeconds))
+                                {
+                                    _nextDueMediaSeconds = mediaSeconds;
+                                }
+                                // A small early tolerance absorbs compositor
+                                // jitter without letting a fast source pass two
+                                // frames back to back.
+                                if (mediaSeconds < _nextDueMediaSeconds - interval * 0.35)
+                                {
+                                    _lastMediaSeconds = mediaSeconds;
+                                    return;
+                                }
+                                _nextDueMediaSeconds += interval;
+                                // After a stall, resynchronise instead of trying
+                                // to catch up with a burst of frames.
+                                if (mediaSeconds > _nextDueMediaSeconds + interval)
+                                {
+                                    _nextDueMediaSeconds = mediaSeconds + interval;
+                                }
                             }
                             _lastMediaSeconds = mediaSeconds;
                         }
@@ -439,7 +474,7 @@ namespace Clipard.Capture
                 _framePool.Recreate(
                     _winRtDevice,
                     DirectXPixelFormat.B8G8R8A8UIntNormalized,
-                    3,
+                    6,
                     content);
             }
             catch (Exception error)

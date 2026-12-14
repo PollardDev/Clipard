@@ -13,6 +13,17 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Clip sounds are embedded so the single exe works anywhere; ClipSounds.cs finds them by file-name suffix. -->
+    <EmbeddedResource Include="Assets\Sounds\*.wav" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- ZipFile extraction for the self-update package. -->
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Clipard.Core\Clipard.Core.csproj" />
     <ProjectReference Include="..\Clipard.Capture\Clipard.Capture.csproj" />
     <ProjectReference Include="..\Clipard.Encoding\Clipard.Encoding.csproj" />

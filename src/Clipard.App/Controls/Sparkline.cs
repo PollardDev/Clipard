@@ -20,7 +20,7 @@ namespace Clipard.App.Controls
                      ControlStyles.SupportsTransparentBackColor, true);
             LineColor = Theme.Theme.Accent;
             FillColor = Theme.Theme.WithAlpha(Theme.Theme.Accent, 44);
-            BackColor = Theme.Theme.Background;
+            BackColor = Color.Transparent;
         }
 
         public Color LineColor { get; set; }

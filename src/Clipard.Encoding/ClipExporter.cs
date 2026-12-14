@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Clipard.Capture;
+using Clipard.Capture.Audio;
 using Clipard.Core.Models;
 
 namespace Clipard.Encoding
@@ -12,6 +13,8 @@ namespace Clipard.Encoding
         public string Path { get; set; }
         public int Frames { get; set; }
         public TimeSpan Duration { get; set; }
+        public bool HasAudio { get; set; }
+        public long AudioBlocksWritten { get; set; }
     }
 
     /// <summary>
@@ -28,6 +31,24 @@ namespace Clipard.Encoding
             IProgress<double> progress,
             CancellationToken cancellationToken)
         {
+            return ExportAsync(frames, path, configuration, preferHardware, progress, cancellationToken, null, TimeSpan.Zero);
+        }
+
+        /// <summary>
+        /// Exports frames with one contiguous PCM slice (48 kHz stereo 16-bit,
+        /// timestamps on the capture clock). Audio is interleaved in time
+        /// order with the frames so the muxer sees samples in sequence.
+        /// </summary>
+        public Task<ClipExportResult> ExportAsync(
+            IReadOnlyList<VideoFrame> frames,
+            string path,
+            EncoderConfiguration configuration,
+            bool preferHardware,
+            IProgress<double> progress,
+            CancellationToken cancellationToken,
+            byte[] audioPcm,
+            TimeSpan audioStart)
+        {
             if (frames == null) throw new ArgumentNullException(nameof(frames));
             if (frames.Count == 0) throw new ArgumentException("There are no frames to export.", nameof(frames));
             if (configuration == null) throw new ArgumentNullException(nameof(configuration));
@@ -39,9 +60,37 @@ namespace Clipard.Encoding
                 {
                     int written = 0;
                     byte[] scratch = null;
+
+                    // Audio cursor: blocks of 10 ms carved out of the slice,
+                    // flushed just before the first frame at or after them.
+                    int audioOffset = 0;
+                    const int audioChunkBytes = AudioBlock.SampleRate / 100 * AudioBlock.Channels * 2;
+                    bool hasAudio = audioPcm != null && audioPcm.Length > 0 && configuration.AudioEnabled && encoder.HasAudio;
+                    byte[] SliceBytes(int offset, int count)
+                    {
+                        var slice = new byte[count];
+                        Buffer.BlockCopy(audioPcm, offset, slice, 0, count);
+                        return slice;
+                    }
+                    void FlushAudioUntil(TimeSpan when)
+                    {
+                        if (!hasAudio) return;
+                        while (audioOffset + 4 <= audioPcm.Length)
+                        {
+                            var at = audioStart + AudioBlock.DurationFor(audioOffset);
+                            if (at >= when) break;
+                            int count = Math.Min(audioChunkBytes, audioPcm.Length - audioOffset) & ~3;
+                            if (count <= 0) break;
+                            encoder.WriteAudio(
+                                new AudioBlock(SliceBytes(audioOffset, count), at, AudioBlock.DurationFor(count)));
+                            audioOffset += count;
+                        }
+                    }
+
                     foreach (var frame in frames)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        FlushAudioUntil(frame.Timestamp);
 
                         if (frame.Width != configuration.Width || frame.Height != configuration.Height
                             || frame.ColorFormat != configuration.ColorFormat)
@@ -69,12 +118,21 @@ namespace Clipard.Encoding
                         }
                     }
 
+                    // Whatever audio remains belongs to the tail of the clip.
+                    if (frames.Count > 0)
+                    {
+                        var last = frames[frames.Count - 1];
+                        FlushAudioUntil(last.Timestamp + last.Duration + TimeSpan.FromSeconds(1));
+                    }
+
                     encoder.FinalizeFile();
                     return new ClipExportResult
                     {
                         Path = path,
                         Frames = written,
-                        Duration = encoder.Duration
+                        Duration = encoder.Duration,
+                        HasAudio = encoder.HasAudio,
+                        AudioBlocksWritten = encoder.AudioBlocksWritten
                     };
                 }
             }, cancellationToken);

@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using Clipard.Capture;
+using Clipard.Capture.Audio;
 using Clipard.Core.Diagnostics;
 using Clipard.Core.Models;
 using SharpDX.MediaFoundation;
@@ -24,10 +27,32 @@ namespace Clipard.Encoding
         private bool _finalized;
         private bool _disposed;
         private readonly ColorFormat _frameFormat;
+        private readonly int _frameRate;
         private byte[] _i420Scratch;
         private long _framesWritten;
         private TimeSpan _firstTimestamp = TimeSpan.MinValue;
-        private TimeSpan _lastTimestamp;
+
+        // Constant-frame-rate writer state. Capture delivers frames only when
+        // the source updates, so a 25 fps video (or a static stretch) used to
+        // produce a 25 fps file even though the user asked for 60. Like OBS,
+        // the writer repeats the previous sample on the target cadence so the
+        // file is always the requested frame rate and stays in real time.
+        private const double MaxGapFillSeconds = 2.0;
+        private byte[] _lastFrame;
+        private double _sampleCursorSeconds = -1;
+        private double _lastWrittenEndSeconds;
+        private bool _hasWritten;
+
+        // Optional AAC audio stream (48 kHz stereo). AudioBlock timestamps use
+        // the capture clock, same as frames, so sample times are converted
+        // against the first video timestamp. Blocks that arrive before the
+        // first frame are held briefly and flushed once it lands.
+        private int _audioStreamIndex = -1;
+        private bool _hasAudio;
+        private long _audioBlocksWritten;
+        private long _nextAudioTicks;
+        private readonly System.Collections.Generic.List<AudioBlock> _pendingAudio =
+            new System.Collections.Generic.List<AudioBlock>();
 
         public Mp4Encoder(string path, EncoderConfiguration configuration, bool preferHardware, bool lowLatency = true)
         {
@@ -38,6 +63,7 @@ namespace Clipard.Encoding
             _path = path;
             _frameFormat = configuration.ColorFormat;
             _gopSize = configuration.GopSize;
+            _frameRate = Math.Max(1, configuration.FrameRate);
 
             MediaAttributes attributes = null;
             try
@@ -59,6 +85,30 @@ namespace Clipard.Encoding
                     _writer.SetInputMediaType(_streamIndex, input, null);
                 }
 
+                if (configuration.AudioEnabled)
+                {
+                    // A recording with no usable audio encoder must still
+                    // succeed as video-only, so failure here only logs.
+                    try
+                    {
+                        using (var audioOutput = CreateAudioOutputType(configuration))
+                        {
+                            _writer.AddStream(audioOutput, out _audioStreamIndex);
+                        }
+                        using (var audioInput = CreateAudioInputType())
+                        {
+                            _writer.SetInputMediaType(_audioStreamIndex, audioInput, null);
+                        }
+                        _hasAudio = true;
+                    }
+                    catch (Exception error)
+                    {
+                        Log.Warning("Audio track could not be added; writing video only.", error);
+                        _audioStreamIndex = -1;
+                        _hasAudio = false;
+                    }
+                }
+
                 _writer.BeginWriting();
                 _began = true;
 
@@ -74,13 +124,107 @@ namespace Clipard.Encoding
 
         public string Path => _path;
         public long FramesWritten => _framesWritten;
+        public bool HasAudio => _hasAudio;
+        public long AudioBlocksWritten
+        {
+            get { lock (_gate) return _audioBlocksWritten; }
+        }
+
+        /// <summary>Writes one captured audio block (48 kHz stereo 16-bit PCM).</summary>
+        public void WriteAudio(AudioBlock block)
+        {
+            if (block == null) throw new ArgumentNullException(nameof(block));
+            WriteAudio(block.Data, block.Timestamp, block.Duration);
+        }
+
+        /// <summary>
+        /// Writes raw PCM. Timestamps use the capture clock, exactly like
+        /// video frames. Anything before the first video frame is trimmed,
+        /// and overlaps are trimmed to keep sample times strictly increasing.
+        /// </summary>
+        public void WriteAudio(byte[] pcm, TimeSpan timestamp, TimeSpan duration)
+        {
+            if (pcm == null || pcm.Length == 0) return;
+
+            lock (_gate)
+            {
+                if (!_hasAudio || _disposed || _finalized) return;
+
+                if (_firstTimestamp == TimeSpan.MinValue)
+                {
+                    // Audio can start a few milliseconds before the first
+                    // frame lands; hold it until the video clock is known.
+                    if (_pendingAudio.Count < 600)
+                    {
+                        _pendingAudio.Add(new AudioBlock(pcm, timestamp, duration));
+                    }
+                    return;
+                }
+
+                WriteAudioLocked(pcm, timestamp, duration);
+            }
+        }
+
+        private void FlushPendingAudioLocked()
+        {
+            if (_pendingAudio.Count == 0) return;
+            var pending = _pendingAudio.ToList();
+            _pendingAudio.Clear();
+            foreach (var block in pending)
+            {
+                WriteAudioLocked(block.Data, block.Timestamp, block.Duration);
+            }
+        }
+
+        private void WriteAudioLocked(byte[] pcm, TimeSpan timestamp, TimeSpan duration)
+        {
+            long relativeTicks = (timestamp - _firstTimestamp).Ticks;
+            long durationTicks = duration.Ticks;
+            int offset = 0;
+            int length = pcm.Length;
+
+            if (relativeTicks + durationTicks <= 0) return;
+            if (relativeTicks < 0)
+            {
+                int skip = (int)Math.Ceiling(-relativeTicks / (double)TimeSpan.TicksPerSecond * AudioBlock.BytesPerSecond);
+                skip = (skip + 3) & ~3;
+                offset = Math.Min(length, skip);
+                length -= offset;
+                durationTicks -= -relativeTicks;
+                relativeTicks = 0;
+                if (length <= 0) return;
+            }
+
+            if (relativeTicks < _nextAudioTicks)
+            {
+                long skipTicks = _nextAudioTicks - relativeTicks;
+                int skip = (int)Math.Ceiling(skipTicks / (double)TimeSpan.TicksPerSecond * AudioBlock.BytesPerSecond);
+                skip = (skip + 3) & ~3;
+                offset += skip;
+                if (offset >= pcm.Length) return;
+                length = pcm.Length - offset;
+                relativeTicks = _nextAudioTicks;
+                durationTicks = Math.Max(0, durationTicks - skipTicks);
+                if (length <= 0 || durationTicks <= 0) return;
+            }
+
+            length &= ~3;
+            if (length <= 0) return;
+
+            WriteSampleTo(_audioStreamIndex, pcm, offset, length, relativeTicks, durationTicks);
+            _nextAudioTicks = relativeTicks + durationTicks;
+            _audioBlocksWritten++;
+        }
 
         public TimeSpan Duration
         {
             get
             {
-                if (_firstTimestamp == TimeSpan.MinValue) return TimeSpan.Zero;
-                return _lastTimestamp - _firstTimestamp;
+                lock (_gate)
+                {
+                    if (!_hasWritten) return TimeSpan.Zero;
+                    return TimeSpan.FromSeconds(_lastWrittenEndSeconds);
+                }
             }
         }
 
@@ -97,12 +241,13 @@ namespace Clipard.Encoding
             type.Set(MediaTypeAttributeKeys.InterlaceMode, 2); // Progressive
             type.Set(MediaTypeAttributeKeys.MaxKeyframeSpacing, (int)configuration.GopSize);
             type.Set(MediaTypeAttributeKeys.AllSamplesIndependent, 0);
-            // NOTE: VideoPrimaries/TransferFunction/VideoNominalRange attributes
-            // were tried here for colour signalling, but the MF Sink Writer on
-            // this machine rejects the stream with them (MF_E_INVALIDREQUEST at
-            // recording start, verified live). The colour matrix/range conversion
-            // still applies to the pixels; the file just carries no colr box,
-            // exactly as before these settings existed.
+            // Signal the pixel range so players do not misread it and crush
+            // colours. Only the nominal-range attribute is set: setting
+            // primaries / transfer / matrix together made the MF Sink Writer
+            // reject the stream on this machine (verified earlier). The value
+            // mapping is the inverted one measured below.
+            type.Set(MediaTypeAttributeKeys.VideoNominalRange,
+                configuration.ColorRange == ColorRange.Full ? 1 : 2);
             return type;
         }
 
@@ -118,6 +263,39 @@ namespace Clipard.Encoding
             type.Set(MediaTypeAttributeKeys.FrameRate, Pack(configuration.FrameRate, 1));
             type.Set(MediaTypeAttributeKeys.PixelAspectRatio, Pack(1, 1));
             type.Set(MediaTypeAttributeKeys.InterlaceMode, 2); // Progressive
+            // The encoder derives the H.264 VUI full-range flag from the INPUT
+            // type. Without this the pixels are limited-range but the stream is
+            // flagged full, so players stretch them and colours look washed
+            // out. Verified live on this machine: the nominal-range values act
+            // inverted (2 produces yuv420p/tv, 1 produces yuvj420p/pc), so ask
+            // for Limited with 2 and Full with 1.
+            type.Set(MediaTypeAttributeKeys.VideoNominalRange,
+                configuration.ColorRange == ColorRange.Full ? 1 : 2);
+            return type;
+        }
+
+        private static MediaType CreateAudioOutputType(EncoderConfiguration configuration)
+        {
+            var type = new MediaType();
+            type.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Audio);
+            type.Set(MediaTypeAttributeKeys.Subtype, AudioFormatGuids.Aac);
+            type.Set(MediaTypeAttributeKeys.AvgBitrate, configuration.AudioBitrateBitsPerSecond);
+            type.Set(MediaTypeAttributeKeys.AudioSamplesPerSecond, AudioBlock.SampleRate);
+            type.Set(MediaTypeAttributeKeys.AudioNumChannels, AudioBlock.Channels);
+            type.Set(MediaTypeAttributeKeys.AudioBitsPerSample, AudioBlock.BitsPerSample);
+            return type;
+        }
+
+        private static MediaType CreateAudioInputType()
+        {
+            var type = new MediaType();
+            type.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Audio);
+            type.Set(MediaTypeAttributeKeys.Subtype, AudioFormatGuids.Pcm);
+            type.Set(MediaTypeAttributeKeys.AudioSamplesPerSecond, AudioBlock.SampleRate);
+            type.Set(MediaTypeAttributeKeys.AudioNumChannels, AudioBlock.Channels);
+            type.Set(MediaTypeAttributeKeys.AudioBitsPerSample, AudioBlock.BitsPerSample);
+            type.Set(MediaTypeAttributeKeys.AudioBlockAlignment, AudioBlock.Channels * (AudioBlock.BitsPerSample / 8));
+            type.Set(MediaTypeAttributeKeys.AudioAvgBytesPerSecond, AudioBlock.BytesPerSecond);
             return type;
         }
 
@@ -150,36 +328,94 @@ namespace Clipard.Encoding
                     data = ConvertI420ToNv12(data, width, height);
                 }
 
-                if (_firstTimestamp == TimeSpan.MinValue) _firstTimestamp = timestamp;
-                _lastTimestamp = timestamp + duration;
-
-                using (var buffer = MediaFactory.CreateMemoryBuffer(data.Length))
+                if (_firstTimestamp == TimeSpan.MinValue)
                 {
-                    IntPtr pointer = buffer.Lock(out int maxLength, out int currentLength);
-                    try
-                    {
-                        if (maxLength < data.Length)
-                        {
-                            throw new InvalidOperationException("The Media Foundation buffer is smaller than the frame.");
-                        }
-                        Marshal.Copy(data, 0, pointer, data.Length);
-                    }
-                    finally
-                    {
-                        buffer.Unlock();
-                    }
-                    buffer.CurrentLength = data.Length;
-
-                    using (var sample = MediaFactory.CreateSample())
-                    {
-                        sample.AddBuffer(buffer);
-                        sample.SampleTime = (timestamp - _firstTimestamp).Ticks;
-                        sample.SampleDuration = duration.Ticks;
-                        _writer.WriteSample(_streamIndex, sample);
-                    }
+                    _firstTimestamp = timestamp;
+                    FlushPendingAudioLocked();
                 }
 
-                _framesWritten++;
+                double interval = 1.0 / _frameRate;
+                double incoming = Math.Max(0, (timestamp - _firstTimestamp).TotalSeconds);
+
+                if (!_hasWritten)
+                {
+                    WriteSample(data, 0, interval);
+                    _sampleCursorSeconds = interval;
+                    _lastWrittenEndSeconds = interval;
+                    _hasWritten = true;
+                }
+                else
+                {
+                    // If the source went quiet for a moment, repeat the previous
+                    // frame at the target cadence until the new frame is due.
+                    // The cap keeps a long stall (screen off, capture paused)
+                    // from turning into thousands of duplicate samples.
+                    int maxFills = Math.Max(1, (int)Math.Ceiling(MaxGapFillSeconds * _frameRate));
+                    int fills = 0;
+                    while (_lastFrame != null && incoming > _sampleCursorSeconds + interval * 0.5 && fills < maxFills)
+                    {
+                        WriteSample(_lastFrame, _sampleCursorSeconds, interval);
+                        _sampleCursorSeconds += interval;
+                        fills++;
+                    }
+
+                    // A gap longer than the fill cap means capture genuinely
+                    // stopped; jump the timeline forward instead of pretending
+                    // the missing seconds were video.
+                    if (incoming > _sampleCursorSeconds + interval)
+                    {
+                        _sampleCursorSeconds = incoming;
+                    }
+
+                    WriteSample(data, _sampleCursorSeconds, interval);
+                    _sampleCursorSeconds += interval;
+                    _lastWrittenEndSeconds = _sampleCursorSeconds;
+                }
+
+                // Keep a private copy: callers recycle their frame/scratch
+                // buffers immediately after WriteFrame returns.
+                if (_lastFrame == null || _lastFrame.Length != data.Length)
+                {
+                    _lastFrame = new byte[data.Length];
+                }
+                Buffer.BlockCopy(data, 0, _lastFrame, 0, data.Length);
+            }
+        }
+
+        private void WriteSample(byte[] data, double sampleSeconds, double durationSeconds)
+        {
+            WriteSampleTo(_streamIndex, data, 0, data.Length,
+                (long)Math.Round(sampleSeconds * TimeSpan.TicksPerSecond),
+                (long)Math.Round(durationSeconds * TimeSpan.TicksPerSecond));
+            _framesWritten++;
+        }
+
+        private void WriteSampleTo(int streamIndex, byte[] data, int offset, int length, long sampleTicks, long durationTicks)
+        {
+            using (var buffer = MediaFactory.CreateMemoryBuffer(length))
+            {
+                IntPtr pointer = buffer.Lock(out int maxLength, out int currentLength);
+                try
+                {
+                    if (maxLength < length)
+                    {
+                        throw new InvalidOperationException("The Media Foundation buffer is smaller than the sample.");
+                    }
+                    Marshal.Copy(data, offset, pointer, length);
+                }
+                finally
+                {
+                    buffer.Unlock();
+                }
+                buffer.CurrentLength = length;
+
+                using (var sample = MediaFactory.CreateSample())
+                {
+                    sample.AddBuffer(buffer);
+                    sample.SampleTime = sampleTicks;
+                    sample.SampleDuration = durationTicks;
+                    _writer.WriteSample(streamIndex, sample);
+                }
             }
         }
 
@@ -211,6 +447,8 @@ namespace Clipard.Encoding
                 _finalized = true;
                 try
                 {
+                    if (_firstTimestamp != TimeSpan.MinValue) FlushPendingAudioLocked();
+                    _pendingAudio.Clear();
                     if (_began)
                     {
                         _writer.Finalize();

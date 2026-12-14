@@ -76,4 +76,24 @@ namespace Clipard.Core.Models
         Bicubic = 1,
         Lanczos = 2
     }
+
+    /// <summary>
+    /// Short sound played when a clip is saved or a recording starts.
+    /// SoapBubble is value 0 on purpose: settings files saved before this
+    /// setting existed have no value for it, so they fall back to the
+    /// default, and the property initializer in UiSettings agrees.
+    /// Order matches the Settings drop-down labels. Hard pop click was
+    /// removed at the user's request, so settings written by the earlier
+    /// build are shifted down by one in AppSettings.Normalize.
+    /// </summary>
+    public enum ClipSoundKind
+    {
+        SoapBubble = 0,
+        BubblePopping = 1,
+        DigitalQuickTone = 2,
+        ConfirmationTone = 3,
+        DingSmallBell = 4,
+        Ding = 5,
+        None = 6
+    }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -32,6 +33,11 @@ namespace Clipard.App
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
+        // Lets a minimized/tray window hand its unused pages back to Windows,
+        // so the visible app costs almost nothing while it is out of sight.
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetProcessWorkingSetSize(IntPtr process, int minimumWorkingSetSize, int maximumWorkingSetSize);
+
         private readonly SettingsService _settings;
         private readonly StudioController _studio;
         private readonly Panel _content;
@@ -41,10 +47,21 @@ namespace Clipard.App
         private readonly LibraryPage _library;
         private readonly Label _footerStatus;
         private readonly Label _footerDetail;
+        private readonly UpdateService _updateService = new UpdateService();
+        private FlatButton _updateButton;
+        private bool _updating;
         private readonly System.Windows.Forms.Timer _timer;
+        private readonly System.Windows.Forms.Timer _fadeTimer;
         private AppPage _currentPage;
         private bool _clipHotkey;
         private bool _recordHotkey;
+        private int _registeredClipModifiers = -1;
+        private int _registeredClipKey = -1;
+        private int _registeredRecordModifiers = -1;
+        private int _registeredRecordKey = -1;
+        private EventHandler _settingsChangedHandler;
+        private bool _inTray;
+        private bool _uiDirty;
         private bool _exiting;
         private bool _trayHintShown;
         private NotifyIcon _tray;
@@ -58,6 +75,7 @@ namespace Clipard.App
 
             // Custom theme colors from settings, if any.
             Theme.Theme.Apply(_settings.Current.Theme);
+            Theme.Theme.AnimationsEnabled = _settings.Current.Ui.AnimationsEnabled;
 
             // Ensure events from the capture threads come back to this UI thread.
             if (SynchronizationContext.Current == null)
@@ -152,7 +170,7 @@ namespace Clipard.App
             AddNav(navHost, AppPage.Settings, "Settings", "⚙");
             AddNav(navHost, AppPage.About, "About", "ⓘ");
 
-            var footer = new Panel { Dock = DockStyle.Bottom, Height = 84, BackColor = Theme.Theme.Sidebar };
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = 124, BackColor = Theme.Theme.Sidebar };
             _footerDetail = new Label
             {
                 Text = "v" + Core.AppInfo.Version,
@@ -180,9 +198,21 @@ namespace Clipard.App
                 BackColor = Theme.Theme.Sidebar,
                 Location = new Point(2, 12)
             };
+            _updateButton = new FlatButton
+            {
+                Text = "Update available",
+                Style = FlatButtonStyle.Primary,
+                Width = 196,
+                Height = 32,
+                Location = new Point(2, 82),
+                Visible = false
+            };
+            _updateButton.Click += (sender, args) => { _ = RunUpdateFromFooterAsync(); };
+
             footer.Controls.Add(footerCaption);
             footer.Controls.Add(_footerStatus);
             footer.Controls.Add(_footerDetail);
+            footer.Controls.Add(_updateButton);
 
             sidebar.Controls.Add(footer);
             sidebar.Controls.Add(navHost);
@@ -235,12 +265,38 @@ namespace Clipard.App
             _timer = new System.Windows.Forms.Timer { Interval = 250 };
             _timer.Tick += (sender, args) =>
             {
+                // Hidden or minimized: the timer is stopped entirely (see
+                // HideToTray/Resize), and this guard is the belt-and-braces
+                // for the in-between states.
+                if (_inTray || !Visible || WindowState == FormWindowState.Minimized) return;
                 if (_currentPage == AppPage.Home && _studio.IsCapturing)
                 {
                     _home.UpdateMetrics(_studio.GetSnapshot());
                 }
             };
             _timer.Start();
+
+            // Gentle fade-in on first show (skipped when animations are off).
+            // Restoring from the tray always lands at full opacity.
+            _fadeTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _fadeTimer.Tick += (sender, args) =>
+            {
+                Opacity = Math.Min(1.0, Opacity + 0.08);
+                if (Opacity >= 1.0) _fadeTimer.Stop();
+            };
+            if (_settings.Current.Ui.AnimationsEnabled)
+            {
+                Opacity = 0;
+                _fadeTimer.Start();
+            }
+
+            _settingsChangedHandler = (sender, args) =>
+            {
+                ReregisterHotkeys();
+                ApplyThemeIfChanged();
+                Theme.Theme.AnimationsEnabled = _settings.Current.Ui.AnimationsEnabled;
+            };
+            _settings.SettingsChanged += _settingsChangedHandler;
 
             BuildTray();
             Resize += (sender, args) =>
@@ -249,10 +305,20 @@ namespace Clipard.App
                 {
                     HideToTray();
                 }
+                else if (WindowState == FormWindowState.Minimized)
+                {
+                    _timer.Stop();
+                }
+                else if (!_inTray)
+                {
+                    _timer.Start();
+                    if (_uiDirty) { _uiDirty = false; RefreshStudioState(); }
+                }
             };
 
             Navigate(ParsePage(_settings.Current.Ui.LastPage));
             RefreshStudioState();
+            _ = CheckForUpdatesInBackgroundAsync();
         }
 
         private void BuildTray()
@@ -333,16 +399,20 @@ namespace Clipard.App
 
         private void HideToTray()
         {
+            DarkSelect.ClosePopupsIn(this);
+            _inTray = true;
+            _timer.Stop();
             Hide();
             ShowInTaskbar = false;
             if (_tray != null) _tray.Visible = true;
+            TrimWorkingSet();
             if (!_trayHintShown && _studio.IsCapturing && _tray != null)
             {
                 _trayHintShown = true;
                 try
                 {
                     _tray.ShowBalloonTip(3000, "Clipard is running in the tray",
-                        "Capture keeps running. Ctrl+Alt+C saves an instant clip, Ctrl+Alt+R records.", ToolTipIcon.Info);
+                        "Capture keeps running. " + _studio.HotkeyText + " saves an instant clip, " + _studio.RecordHotkeyText + " records.", ToolTipIcon.Info);
                 }
                 catch { }
             }
@@ -350,11 +420,41 @@ namespace Clipard.App
 
         private void ShowFromTray()
         {
+            _inTray = false;
+            if (_fadeTimer != null) _fadeTimer.Stop();
+            Opacity = 1.0;
             Show();
             ShowInTaskbar = true;
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();
+            _timer.Start();
+            if (_uiDirty)
+            {
+                _uiDirty = false;
+                RefreshStudioState();
+                _library.RefreshList();
+            }
+        }
+
+        /// <summary>
+        /// Hands spare memory back to Windows and collects garbage, so a
+        /// window sitting in the tray costs almost nothing. Capture and
+        /// encoding keep running; only the visible UI goes quiet.
+        /// </summary>
+        private static void TrimWorkingSet()
+        {
+            try
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, -1, -1);
+            }
+            catch (Exception error)
+            {
+                Log.Debug("Working set trim was not available: " + error.Message);
+            }
         }
 
         private void ExitApp()
@@ -383,6 +483,7 @@ namespace Clipard.App
 
         private void Navigate(AppPage page)
         {
+            DarkSelect.ClosePopupsIn(this);
             if (!_pages.ContainsKey(page)) page = AppPage.Home;
             _currentPage = page;
 
@@ -406,6 +507,14 @@ namespace Clipard.App
 
         private void RefreshStudioState()
         {
+            if (_inTray)
+            {
+                // Out of sight: remember to refresh once when reopened, but
+                // still keep the tray label truthful.
+                _uiDirty = true;
+                UpdateTray();
+                return;
+            }
             _home.RefreshState();
 
             if (_studio.IsRecording)
@@ -434,8 +543,80 @@ namespace Clipard.App
             _footerDetail.Text = string.IsNullOrEmpty(detail) ? "v" + Core.AppInfo.Version : detail;
         }
 
+        /// <summary>Closes for real (no tray) so the update helper can replace the files. Used by AboutPage too.</summary>
+        public void ExitForUpdate()
+        {
+            if (_fadeTimer != null) _fadeTimer.Stop();
+            _exiting = true;
+            Close();
+        }
+
+        private async Task CheckForUpdatesInBackgroundAsync()
+        {
+            try
+            {
+                await Task.Delay(2000); // let the window settle first; failures stay silent
+                string latest = await _updateService.CheckAsync();
+                if (latest != null && _updateService.UpdateAvailable)
+                {
+                    // Not via OnUi: the button must be ready even if the window
+                    // was hidden to the tray while the check was running.
+                    Action show = () =>
+                    {
+                        if (_updateButton == null) return;
+                        _updateButton.Text = "Update to v" + latest;
+                        _updateButton.Visible = true;
+                    };
+                    if (InvokeRequired) BeginInvoke(show);
+                    else show();
+                }
+            }
+            catch (Exception error)
+            {
+                Log.Debug("Background update check failed: " + error.Message);
+            }
+        }
+
+        private async Task RunUpdateFromFooterAsync()
+        {
+            if (_updating) return;
+            string latest = _updateService.LatestVersion ?? string.Empty;
+            var confirm = MessageBox.Show(this,
+                "Clipard v" + latest + " is ready.\n\n" +
+                "Clipard will download the update, close, replace its files (the old version is not kept), and reopen.",
+                "Clipard update", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
+            if (confirm != DialogResult.OK) return;
+
+            _updating = true;
+            _updateButton.Enabled = false;
+            try
+            {
+                await _updateService.InstallUpdateAsync(
+                    percent => { if (_updateButton != null) _updateButton.Text = "Updating... " + percent + "%"; },
+                    ExitForUpdate);
+            }
+            catch (Exception error)
+            {
+                _updating = false;
+                _updateButton.Enabled = true;
+                _updateButton.Text = "Update to v" + latest;
+                Log.Warning("Update could not be completed.", error);
+                MessageBox.Show(this,
+                    "The update could not be completed:\n\n" + error.Message +
+                    "\n\nNothing was changed. You can try again, or download the latest version from the About page link.",
+                    "Clipard update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
         private void OnUi(Action action)
         {
+            // While hidden in the tray, painting is pointless work: note
+            // that a refresh is due and do it in one go on reopen.
+            if (_inTray)
+            {
+                _uiDirty = true;
+                return;
+            }
             if (IsHandleCreated && InvokeRequired) BeginInvoke(action);
             else action();
         }
@@ -444,12 +625,95 @@ namespace Clipard.App
         {
             base.OnHandleCreated(e);
             ApplyDarkTitleBar();
+            ReregisterHotkeys();
+        }
 
-            _clipHotkey = RegisterHotKey(Handle, HotkeyClip, ModControl | ModAlt | ModNoRepeat, (int)Keys.C);
-            _recordHotkey = RegisterHotKey(Handle, HotkeyRecord, ModControl | ModAlt | ModNoRepeat, (int)Keys.R);
+        /// <summary>
+        /// Re-applies the theme palette and remaps colors already baked into
+        /// created controls (labels, panels, card fills), so a preset or
+        /// custom-color change re-skins the whole window without a restart.
+        /// Owner-drawn controls read the palette at paint time and are
+        /// covered by the invalidate at the end.
+        /// </summary>
+        private void ApplyThemeIfChanged()
+        {
+            var before = Theme.Theme.PaletteSnapshot();
+            Theme.Theme.Apply(_settings.Current.Theme);
+            var after = Theme.Theme.PaletteSnapshot();
 
-            if (!_clipHotkey) Log.Warning("Ctrl+Alt+C is already used by another application.");
-            if (!_recordHotkey) Log.Warning("Ctrl+Alt+R is already used by another application.");
+            var map = new Dictionary<Color, Color>();
+            for (int i = 0; i < before.Length && i < after.Length; i++)
+            {
+                if (before[i] != after[i]) map[before[i]] = after[i];
+            }
+            if (map.Count == 0) return;
+
+            BackColor = Theme.Theme.Background;
+            ForeColor = Theme.Theme.Text;
+            RemapColors(this, map);
+            ApplyDarkTitleBar();
+            Invalidate(true);
+        }
+
+        private static void RemapColors(Control control, Dictionary<Color, Color> map)
+        {
+            foreach (Control child in control.Controls)
+            {
+                Color replacement;
+                if (child.BackColor != Color.Transparent && map.TryGetValue(child.BackColor, out replacement))
+                {
+                    child.BackColor = replacement;
+                }
+                if (map.TryGetValue(child.ForeColor, out replacement))
+                {
+                    child.ForeColor = replacement;
+                }
+                var card = child as CardPanel;
+                if (card != null)
+                {
+                    if (map.TryGetValue(card.FillColor, out replacement)) card.FillColor = replacement;
+                    if (map.TryGetValue(card.BorderColor, out replacement)) card.BorderColor = replacement;
+                }
+                RemapColors(child, map);
+            }
+        }
+
+        /// <summary>
+        /// (Re)registers the global hotkeys from settings. Runs at startup and
+        /// whenever settings change, so a new combo works immediately without
+        /// restarting. Unchanged combos are left alone.
+        /// </summary>
+        private void ReregisterHotkeys()
+        {
+            if (!IsHandleCreated) return;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(ReregisterHotkeys));
+                return;
+            }
+
+            var ui = _settings.Current.Ui;
+            if (_clipHotkey && ui.ClipHotkeyModifiers == _registeredClipModifiers && ui.ClipHotkeyKey == _registeredClipKey
+                && _recordHotkey && ui.RecordHotkeyModifiers == _registeredRecordModifiers && ui.RecordHotkeyKey == _registeredRecordKey)
+            {
+                return;
+            }
+
+            if (_clipHotkey) UnregisterHotKey(Handle, HotkeyClip);
+            if (_recordHotkey) UnregisterHotKey(Handle, HotkeyRecord);
+            _clipHotkey = false;
+            _recordHotkey = false;
+
+            _registeredClipModifiers = ui.ClipHotkeyModifiers;
+            _registeredClipKey = ui.ClipHotkeyKey;
+            _registeredRecordModifiers = ui.RecordHotkeyModifiers;
+            _registeredRecordKey = ui.RecordHotkeyKey;
+
+            _clipHotkey = RegisterHotKey(Handle, HotkeyClip, ui.ClipHotkeyModifiers | ModNoRepeat, ui.ClipHotkeyKey);
+            _recordHotkey = RegisterHotKey(Handle, HotkeyRecord, ui.RecordHotkeyModifiers | ModNoRepeat, ui.RecordHotkeyKey);
+
+            if (!_clipHotkey) Log.Warning(_studio.HotkeyText + " is already used by another application.");
+            if (!_recordHotkey) Log.Warning(_studio.RecordHotkeyText + " is already used by another application.");
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
@@ -523,6 +787,9 @@ namespace Clipard.App
                 return;
             }
 
+            DarkSelect.ClosePopupsIn(this);
+            _settings.SettingsChanged -= _settingsChangedHandler;
+            if (_fadeTimer != null) { _fadeTimer.Stop(); _fadeTimer.Dispose(); }
             _timer.Stop();
             _timer.Dispose();
             if (_tray != null)

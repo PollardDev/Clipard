@@ -61,7 +61,7 @@ namespace Clipard.App.Controls
             Width = 180;
             Font = Theme.Theme.Body(9f);
             ForeColor = Theme.Theme.Text;
-            BackColor = Theme.Theme.Background;
+            BackColor = Color.Transparent;
             Cursor = Cursors.Hand;
             TabStop = true;
             AccessibleDefaultActionDescription = "Choose an item";
@@ -158,7 +158,12 @@ namespace Clipard.App.Controls
                     ClosePopup();
                 }
             };
-            _popup.Show();
+            // Owned by the main form (not a free-floating top-level window):
+            // hiding or closing Clipard then hides/closes this popup too,
+            // instead of leaving a stray drop-down on screen (the reported bug).
+            var owner = FindForm();
+            if (owner != null) _popup.Show(owner);
+            else _popup.Show();
             _popup.Activate();
             _popupList.Focus();
         }
@@ -179,14 +184,32 @@ namespace Clipard.App.Controls
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
 
-        private void ClosePopup()
+        /// <summary>Closes the open drop-down list, if any. Safe to call when already closed.</summary>
+        public void ClosePopup()
         {
             if (_popup == null) return;
             var popup = _popup;
             _popup = null;
             _popupList = null;
             try { popup.Close(); popup.Dispose(); } catch { }
-            Focus();
+            if (IsHandleCreated && Visible) Focus();
+        }
+
+        public bool IsPopupOpen => _popup != null;
+
+        /// <summary>Closes every open DarkSelect popup under a control tree (tray hide, exit, page switch).</summary>
+        public static void ClosePopupsIn(Control root)
+        {
+            if (root == null) return;
+            if (root is DarkSelect select) select.ClosePopup();
+            foreach (Control child in root.Controls) ClosePopupsIn(child);
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            // Page switches and tray-hiding hide this control; its popup must go too.
+            if (!Visible) ClosePopup();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -220,6 +243,12 @@ namespace Clipard.App.Controls
                     new Point(cx + 5, cy - 2)
                 });
             }
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            Theme.Theme.RoundRegion(this, 6);
         }
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -434,11 +463,13 @@ namespace Clipard.App.Controls
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            var g = e.Graphics;
-            Theme.Theme.Prepare(g);
-            using (var brush = new LinearGradientBrush(ClientRectangle, Theme.Theme.Accent, Color.FromArgb(59, 101, 246), LinearGradientMode.ForwardDiagonal))
+            // Parent colour only (see CardPanel): the gradient is drawn
+            // clipped to the rounded path in PaintCardSurface, so filling
+            // the whole square here would square the corners off again.
+            var parentColor = Parent != null ? Parent.BackColor : Theme.Theme.Background;
+            using (var brush = new SolidBrush(parentColor))
             {
-                g.FillRectangle(brush, ClientRectangle);
+                e.Graphics.FillRectangle(brush, ClientRectangle);
             }
         }
 

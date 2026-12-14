@@ -28,7 +28,8 @@ namespace Clipard.App.Controls
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.Selectable, true);
+                     ControlStyles.Selectable | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
             // Click is raised by OnMouseUp below. Base Control also raises it on
             // mouse-up when StandardClick is on, which fired every handler twice
             // (a toggle button started and immediately stopped capture).
@@ -47,8 +48,20 @@ namespace Clipard.App.Controls
             set { _style = value; Invalidate(); }
         }
 
-        public int CornerRadius { get; set; } = 8;
+        private int _cornerRadius = 8;
+
+        public int CornerRadius
+        {
+            get => _cornerRadius;
+            set { _cornerRadius = value; Theme.Theme.RoundRegion(this, _cornerRadius); Invalidate(); }
+        }
         public bool Busy { get; set; }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            Theme.Theme.RoundRegion(this, _cornerRadius);
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {

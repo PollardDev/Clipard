@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Clipard.Capture;
+using Clipard.Capture.Audio;
 using Clipard.Core.Diagnostics;
 using Clipard.Core.Models;
 using Clipard.Core.Services;
@@ -22,6 +23,8 @@ namespace Clipard.App
         private readonly SettingsService _settings;
         private readonly GraphicsCaptureService _capture = new GraphicsCaptureService();
         private readonly ReplayBuffer _replay = new ReplayBuffer();
+        private readonly AudioCaptureService _audio = new AudioCaptureService();
+        private readonly AudioReplayBuffer _audioReplay = new AudioReplayBuffer();
         private readonly ClipExporter _exporter = new ClipExporter();
         private readonly SynchronizationContext _ui;
 
@@ -46,6 +49,7 @@ namespace Clipard.App
             ConfigureReplay();
 
             _capture.FrameArrived += OnFrameArrived;
+            _audio.BlockAvailable += OnAudioBlock;
             _capture.CaptureError += OnCaptureError;
             _capture.Stopped += OnCaptureStopped;
             _settings.SettingsChanged += OnSettingsChanged;
@@ -94,13 +98,18 @@ namespace Clipard.App
                     CaptureBorder = _settings.Current.Capture.CaptureBorder,
                     TargetFrameRate = _settings.Current.Capture.TargetFrameRate,
                     ColorSpace = _settings.Current.Encoding.ColorSpace,
-                    ColorRange = _settings.Current.Encoding.ColorRange,
+                    // Limited always: written files carry no range label, and
+                    // players assume Limited. A saved Full setting from an
+                    // older version must not crush colours on playback.
+                    ColorRange = ColorRange.Limited,
                     ColorFormat = _settings.Current.Encoding.ColorFormat
                 };
                 _capture.Start(target, captureSettings);
                 _target = target;
                 _replay.Clear();
+                _audioReplay.Clear();
                 ConfigureReplay();
+                StartAudio();
                 RaiseState();
             }
             catch (Exception error)
@@ -127,8 +136,10 @@ namespace Clipard.App
                 }
             }
 
+            _audio.Stop();
             _capture.Stop();
             _replay.Clear();
+            _audioReplay.Clear();
             _target = null;
             RaiseState();
         }
@@ -151,6 +162,7 @@ namespace Clipard.App
             }
 
             _exporting = true;
+            PlayClipSound();
             RaiseState();
 
             var settings = _settings.Current.Clone();
@@ -158,11 +170,31 @@ namespace Clipard.App
             var configuration = BuildConfiguration(frames[0].Width, frames[0].Height, settings.Encoding, plan);
             var path = BuildOutputPath();
 
+            // Sound for the same stretch of time as the drained frames. The
+            // buffer pads with silence where it does not reach back far enough.
+            byte[] clipAudio = null;
+            var audioStart = frames[0].Timestamp;
+            if (configuration.AudioEnabled && settings.Audio.AudioInClips)
+            {
+                var last = frames[frames.Count - 1];
+                clipAudio = _audioReplay.Slice(frames[0].Timestamp, last.Timestamp + last.Duration);
+                if (clipAudio == null || clipAudio.Length == 0)
+                {
+                    configuration.AudioEnabled = false;
+                    clipAudio = null;
+                }
+            }
+            else
+            {
+                configuration.AudioEnabled = false;
+            }
+
             try
             {
                 var progress = new Progress<double>(value => ExportProgress?.Invoke(this, value));
                 var result = await _exporter.ExportAsync(
-                    frames, path, configuration, plan.PreferHardware, progress, CancellationToken.None);
+                    frames, path, configuration, plan.PreferHardware, progress, CancellationToken.None,
+                    clipAudio, audioStart);
 
                 var info = new ClipInfo
                 {
@@ -224,6 +256,8 @@ namespace Clipard.App
                 _encodeFps = 0;
                 Volatile.Write(ref _recording, session);
                 _replay.Clear();
+                _audioReplay.Clear();
+                PlayClipSound();
                 RaiseState();
                 Log.Info("Recording started: " + path);
             }
@@ -321,7 +355,15 @@ namespace Clipard.App
             return _encodeFps;
         }
 
-        public string HotkeyText => "Ctrl+Alt+C";
+        public string HotkeyText => Hotkeys.Format(_settings.Current.Ui.ClipHotkeyModifiers, _settings.Current.Ui.ClipHotkeyKey);
+        public string RecordHotkeyText => Hotkeys.Format(_settings.Current.Ui.RecordHotkeyModifiers, _settings.Current.Ui.RecordHotkeyKey);
+
+        /// <summary>Plays the configured clip sound. ClipSounds never throws.</summary>
+        public void PlayClipSound()
+        {
+            var ui = _settings.Current.Ui;
+            ClipSounds.Play(ui.ClipSound, ui.ClipSoundVolumePercent);
+        }
 
         public void RememberTarget(CaptureTargetInfo target)
         {
@@ -395,9 +437,11 @@ namespace Clipard.App
                 KeyframeIntervalSeconds = settings.KeyframeIntervalSeconds,
                 Codec = plan.Codec,
                 ColorSpace = settings.ColorSpace,
-                ColorRange = settings.ColorRange,
+                ColorRange = ColorRange.Limited, // see StartCapture: unlabelled files must be Limited
                 ColorFormat = settings.ColorFormat,
-                DownscaleFilter = settings.DownscaleFilter
+                DownscaleFilter = settings.DownscaleFilter,
+                AudioEnabled = AudioRequested,
+                AudioBitrateKbps = _settings.Current.Audio.AudioBitrateKbps
             }.Validate();
         }
 
@@ -411,10 +455,11 @@ namespace Clipard.App
                 int sourceHeight = CaptureHeight > 0 ? CaptureHeight : 1080;
                 var config = BuildConfiguration(sourceWidth, sourceHeight, encoding, CurrentPlan);
                 string space = encoding.ColorSpace == ColorSpace.BT601 ? "Rec.601" : "Rec.709";
-                string range = encoding.ColorRange == ColorRange.Full ? "Full" : "Limited";
+                string range = "Limited";
                 string format = encoding.ColorFormat == ColorFormat.I420 ? "I420" : "NV12";
+                string audio = AudioRequested ? " · AAC audio" : " · no audio";
                 return config.Width + " × " + config.Height + " · " + config.FrameRate + " fps · "
-                    + space + " · " + range + " · " + format;
+                    + space + " · " + range + " · " + format + audio;
             }
         }
 
@@ -450,6 +495,60 @@ namespace Clipard.App
             _replay.Configure(
                 TimeSpan.FromSeconds(replay.BufferSeconds),
                 replay.MemoryBudgetMb * 1024L * 1024L);
+            _audioReplay.Configure(TimeSpan.FromSeconds(replay.BufferSeconds));
+        }
+
+        /// <summary>Whether the audio settings ask for a sound track at all.</summary>
+        public bool AudioRequested
+        {
+            get
+            {
+                var audio = _settings.Current.Audio;
+                return audio.Enabled && (audio.CaptureSystemAudio || audio.CaptureMicrophone);
+            }
+        }
+
+        public bool IsAudioCapturing => _audio.IsRunning;
+
+        private void StartAudio()
+        {
+            try
+            {
+                _audio.Stop();
+                if (!AudioRequested) return;
+
+                var audio = _settings.Current.Audio;
+                var options = new AudioCaptureOptions
+                {
+                    Desktop = audio.CaptureSystemAudio,
+                    Microphone = audio.CaptureMicrophone,
+                    DesktopVolumePercent = audio.SystemVolumePercent,
+                    MicrophoneVolumePercent = audio.MicrophoneVolumePercent,
+                    DesktopDeviceId = audio.SystemAudioDevice,
+                    MicrophoneDeviceId = audio.MicrophoneDevice
+                };
+                bool started = _audio.Start(options, () => _capture.ClockElapsed);
+                Log.Info(started
+                    ? "Audio capture started (system=" + options.Desktop + ", microphone=" + options.Microphone + ")."
+                    : "Audio capture could not start; clips will be silent.");
+            }
+            catch (Exception error)
+            {
+                Log.Warning("Audio capture could not start; clips will be silent.", error);
+            }
+        }
+
+        private void OnAudioBlock(object sender, AudioBlockEventArgs args)
+        {
+            var recording = Volatile.Read(ref _recording);
+            if (recording != null)
+            {
+                recording.EnqueueAudio(args.Block);
+            }
+            else
+            {
+                _audioReplay.Push(args.Block);
+            }
         }
 
         private void OnFrameArrived(object sender, VideoFrameEventArgs args)
@@ -473,6 +572,8 @@ namespace Clipard.App
 
         private void OnCaptureStopped(object sender, EventArgs args)
         {
+            _audio.Stop();
+            _audioReplay.Clear();
             _target = null;
             RaiseState();
         }
@@ -481,6 +582,10 @@ namespace Clipard.App
         {
             _library = new ClipLibrary(_settings.Current.Output.Folder);
             ConfigureReplay();
+            // Audio toggles and volumes apply to the running capture at once.
+            // While a recording is live, leave the running devices alone so
+            // the file never gets a mid-stream format change.
+            if (IsCapturing && !IsRecording) StartAudio();
             RaiseState();
         }
 
@@ -526,6 +631,7 @@ namespace Clipard.App
 
             _settings.SettingsChanged -= OnSettingsChanged;
             _capture.FrameArrived -= OnFrameArrived;
+            _audio.BlockAvailable -= OnAudioBlock;
             _capture.CaptureError -= OnCaptureError;
             _capture.Stopped -= OnCaptureStopped;
 
@@ -536,8 +642,10 @@ namespace Clipard.App
                 recording.Dispose();
             }
 
+            _audio.Dispose();
             _capture.Dispose();
             _replay.Clear();
+            _audioReplay.Clear();
         }
     }
 

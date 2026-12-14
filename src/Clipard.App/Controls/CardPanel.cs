@@ -12,7 +12,9 @@ namespace Clipard.App.Controls
         {
             DoubleBuffered = true;
             ResizeRedraw = true;
-            BackColor = Theme.Theme.Background;
+            // BackColor is what child labels/controls inherit ambiently, so
+            // it must match the painted fill (Surface), not the page behind.
+            BackColor = Theme.Theme.Surface;
             Padding = new Padding(20);
         }
 
@@ -23,8 +25,12 @@ namespace Clipard.App.Controls
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            // Solid fill first so transparent child labels erase with the card colour.
-            using (var brush = new SolidBrush(FillColor))
+            // Fill with the PARENT colour, not the card fill: filling the
+            // whole square with FillColor squared off the card's rounded
+            // corners and showed a box against the page. The rounded card
+            // surface itself is drawn by PaintCardSurface in OnPaint.
+            var parentColor = Parent != null ? Parent.BackColor : Theme.Theme.Background;
+            using (var brush = new SolidBrush(parentColor))
             {
                 e.Graphics.FillRectangle(brush, ClientRectangle);
             }

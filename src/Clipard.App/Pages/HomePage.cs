@@ -37,6 +37,7 @@ namespace Clipard.App.Pages
         private MetricTile _bufferTile;
         private MetricTile _memoryTile;
         private Sparkline _graph;
+        private CardPanel _performanceCard;
         private Label _planLabel;
         private Label _planNote;
         private Panel _recentList;
@@ -134,10 +135,14 @@ namespace Clipard.App.Pages
             var title = Label("Save the last few seconds", 17f, Color.White, FontStyle.Bold);
             title.Font = Theme.Theme.Heading(17f);
             title.Location = new Point(24, 56);
+            // On the gradient card there is no solid surface colour to inherit,
+            // so these labels must be transparent or they show a dark box.
+            title.BackColor = Color.Transparent;
 
             var body = Label("The replay buffer keeps recent gameplay in memory, so a clip is ready before you are.",
                 9f, Color.FromArgb(224, 228, 255));
             body.Location = new Point(26, 87);
+            body.BackColor = Color.Transparent;
 
             _save = Button("Save instant clip", FlatButtonStyle.OnGradient, 178);
             _save.Height = 42;
@@ -150,9 +155,11 @@ namespace Clipard.App.Pages
             _record.Click += async (sender, args) => await ToggleRecordingAsync();
 
             _hotkey = new Pill { Text = "CTRL + ALT + C", Location = new Point(0, 0) };
+            _hotkey.Text = Hotkeys.FormatSpaced(_studio.Settings.Ui.ClipHotkeyModifiers, _studio.Settings.Ui.ClipHotkeyKey);
             _hotkey.SetColors(Color.FromArgb(50, 255, 255, 255), Color.White);
 
             _notice = Label(string.Empty, 8.5f, Color.FromArgb(140, 255, 225));
+            _notice.BackColor = Color.Transparent;
             _notice.Location = new Point(26, 170);
             _notice.MaximumSize = new Size(520, 0);
             _notice.Visible = false;
@@ -231,6 +238,7 @@ namespace Clipard.App.Pages
             card.Controls.Add(hint);
             card.Controls.Add(graphHost);
             card.Resize += (sender, args) => graphHost.Width = card.Width - 40;
+            _performanceCard = card;
             return card;
         }
 
@@ -247,11 +255,17 @@ namespace Clipard.App.Pages
 
             _planNote = Label(string.Empty, 8.5f, Theme.Theme.TextMuted);
             _planNote.Location = new Point(20, 70);
-            _planNote.MaximumSize = new Size(900, 0);
-
+            // Two wrapped lines, then an ellipsis. A fixed MaximumSize of 900
+            // let the note run past the card and the visible window, so the
+            // sentence was cut off mid-word at the right edge.
+            _planNote.AutoSize = false;
+            _planNote.AutoEllipsis = true;
+            _planNote.Height = 34;
+            _planNote.Width = 520;
             card.Controls.Add(title);
             card.Controls.Add(_planLabel);
             card.Controls.Add(_planNote);
+            card.Resize += (sender, args) => _planNote.Width = Math.Max(160, card.Width - 50);
             return card;
         }
 
@@ -414,6 +428,11 @@ namespace Clipard.App.Pages
 
         public void RefreshState()
         {
+            if (_performanceCard != null)
+            {
+                _performanceCard.Visible = _studio.Settings.Ui.ShowPerformanceGraph;
+            }
+            _hotkey.Text = Hotkeys.FormatSpaced(_studio.Settings.Ui.ClipHotkeyModifiers, _studio.Settings.Ui.ClipHotkeyKey);
             bool capturing = _studio.IsCapturing;
             bool recording = _studio.IsRecording;
 

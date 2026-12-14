@@ -15,6 +15,9 @@ namespace Clipard.App.Pages
         protected readonly Panel ContentScroll;
         protected readonly TableLayoutPanel Stack;
         protected readonly DarkScrollbar ScrollBar;
+        private readonly System.Windows.Forms.Timer _scrollTimer;
+        private int _scrollTarget;
+        private bool _scrollAnimating;
 
         protected PageBase()
         {
@@ -48,7 +51,24 @@ namespace Clipard.App.Pages
                 Width = 12,
                 Visible = false
             };
-            ScrollBar.ValueChanged += (sender, args) => ApplyScroll();
+            ScrollBar.ValueChanged += (sender, args) =>
+            {
+                if (!_scrollAnimating) _scrollTarget = ScrollBar.Value;
+                ApplyScroll();
+            };
+            _scrollTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _scrollTimer.Tick += (sender, args) =>
+            {
+                if (!Visible) { _scrollAnimating = false; _scrollTimer.Stop(); return; }
+                int diff = _scrollTarget - ScrollBar.Value;
+                if (diff == 0) { _scrollAnimating = false; _scrollTimer.Stop(); return; }
+                int step = (int)Math.Ceiling(Math.Abs(diff) * 0.3);
+                if (step < 1) step = 1;
+                _scrollAnimating = true;
+                ScrollBar.Value = ScrollBar.Value + Math.Sign(diff) * Math.Min(step, Math.Abs(diff));
+                _scrollAnimating = false;
+                if (ScrollBar.Value == _scrollTarget) _scrollTimer.Stop();
+            };
 
             ContentScroll.Controls.Add(Stack);
             ContentScroll.Controls.Add(ScrollBar);
@@ -125,7 +145,15 @@ namespace Clipard.App.Pages
             int notches = Math.Abs(e.Delta) / 120;
             if (notches < 1) notches = 1;
             int delta = (e.Delta > 0 ? -step : step) * notches;
-            ScrollBar.Value = ScrollBar.Value + delta;
+            if (!Theme.Theme.AnimationsEnabled)
+            {
+                _scrollTimer.Stop();
+                ScrollBar.Value = ScrollBar.Value + delta;
+                return;
+            }
+            int maxValue = Math.Max(ScrollBar.Minimum, ScrollBar.Maximum - ScrollBar.LargeChange + 1);
+            _scrollTarget = Math.Max(ScrollBar.Minimum, Math.Min(maxValue, _scrollTarget + delta));
+            _scrollTimer.Start();
         }
 
         private void HookWheel(Control control)
@@ -154,6 +182,10 @@ namespace Clipard.App.Pages
             return control;
         }
 
+        // No explicit BackColor on labels: they inherit the surface they sit
+        // on (page Background, or Surface inside a card). Painting them all
+        // Theme.Background put a visible dark square behind every piece of
+        // text that lives on a card.
         protected static Label Label(string text, float size, Color color, FontStyle style = FontStyle.Regular)
         {
             return new Label
@@ -162,7 +194,6 @@ namespace Clipard.App.Pages
                 AutoSize = true,
                 Font = Theme.Theme.Body(size, style),
                 ForeColor = color,
-                BackColor = Theme.Theme.Background,
                 Margin = new Padding(0)
             };
         }
@@ -175,7 +206,6 @@ namespace Clipard.App.Pages
                 AutoSize = true,
                 Font = Theme.Theme.Heading(size),
                 ForeColor = Theme.Theme.Text,
-                BackColor = Theme.Theme.Background,
                 Margin = new Padding(0)
             };
         }
@@ -199,7 +229,6 @@ namespace Clipard.App.Pages
                 WrapContents = false,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                BackColor = Theme.Theme.Background,
                 Margin = new Padding(0)
             };
             foreach (var control in controls)

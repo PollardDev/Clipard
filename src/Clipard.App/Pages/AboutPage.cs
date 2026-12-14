@@ -3,9 +3,11 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Clipard.App.Controls;
 using Clipard.Core;
+using Clipard.Core.Diagnostics;
 using Clipard.Encoding;
 
 namespace Clipard.App.Pages
@@ -14,6 +16,12 @@ namespace Clipard.App.Pages
     public sealed class AboutPage : PageBase
     {
         private readonly StudioController _studio;
+        private readonly UpdateService _updates = new UpdateService();
+        private Label _updateStatus;
+        private FlatButton _updateNowButton;
+        private FlatButton _checkNowButton;
+        private bool _checkingUpdates;
+        private bool _installingUpdate;
 
         public AboutPage(StudioController studio)
         {
@@ -30,6 +38,7 @@ namespace Clipard.App.Pages
             Add(header, 10);
 
             Add(BuildIdentityCard());
+            Add(BuildUpdatesCard());
             Add(BuildEncoderCard());
             Add(BuildFoldersCard());
         }
@@ -60,6 +69,129 @@ namespace Clipard.App.Pages
             card.Controls.Add(tagline);
             card.Controls.Add(detail);
             return card;
+        }
+
+        private Control BuildUpdatesCard()
+        {
+            var card = new CardPanel { Height = 158, Padding = new Padding(20) };
+            var title = Label("Updates", 11f, Theme.Theme.Text, FontStyle.Bold);
+            title.Font = Theme.Theme.Title(11f);
+            title.Location = new Point(20, 16);
+
+            _updateStatus = Label("Clipard checks GitHub for a newer version shortly after it starts. You can also check now.",
+                9f, Theme.Theme.TextMuted);
+            _updateStatus.Location = new Point(20, 48);
+            _updateStatus.MaximumSize = new Size(820, 0);
+
+            _checkNowButton = Button("Check now", FlatButtonStyle.Subtle, 130);
+            _checkNowButton.Height = 32;
+            _checkNowButton.Location = new Point(20, 96);
+            _checkNowButton.Click += async (sender, args) => await CheckForUpdatesAsync();
+
+            _updateNowButton = Button("Update now", FlatButtonStyle.Primary, 150);
+            _updateNowButton.Height = 32;
+            _updateNowButton.Location = new Point(162, 96);
+            _updateNowButton.Visible = false;
+            _updateNowButton.Click += async (sender, args) => await InstallUpdateAsync();
+
+            var releases = Button("Releases page", FlatButtonStyle.Ghost, 130);
+            releases.Height = 32;
+            releases.Location = new Point(324, 96);
+            releases.Click += (sender, args) =>
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo { FileName = AppInfo.LatestReleasePageUrl, UseShellExecute = true });
+                }
+                catch { }
+            };
+
+            card.Controls.Add(title);
+            card.Controls.Add(_updateStatus);
+            card.Controls.Add(_checkNowButton);
+            card.Controls.Add(_updateNowButton);
+            card.Controls.Add(releases);
+            card.Resize += (sender, args) =>
+            {
+                _updateStatus.MaximumSize = new Size(Math.Max(200, card.Width - 40), 0);
+            };
+            return card;
+        }
+
+        private async Task CheckForUpdatesAsync()
+        {
+            if (_checkingUpdates || _installingUpdate) return;
+            _checkingUpdates = true;
+            _checkNowButton.Enabled = false;
+            _updateStatus.Text = "Checking GitHub for the latest version...";
+            try
+            {
+                string latest = await _updates.CheckAsync();
+                if (latest == null)
+                {
+                    _updateStatus.Text = "Could not check right now (no internet connection, or the update repository is not set up yet).";
+                    _updateNowButton.Visible = false;
+                }
+                else if (_updates.UpdateAvailable)
+                {
+                    _updateStatus.Text = "Version " + latest + " is available. You have v" + AppInfo.Version +
+                                         ". Updating downloads the new version, closes Clipard, replaces its files (the old version is not kept), and reopens.";
+                    _updateNowButton.Text = "Update to v" + latest;
+                    _updateNowButton.Visible = true;
+                }
+                else
+                {
+                    _updateStatus.Text = "You are up to date (v" + AppInfo.Version + ").";
+                    _updateNowButton.Visible = false;
+                }
+            }
+            finally
+            {
+                _checkingUpdates = false;
+                _checkNowButton.Enabled = true;
+            }
+        }
+
+        private async Task InstallUpdateAsync()
+        {
+            if (_installingUpdate || !_updates.UpdateAvailable) return;
+            string latest = _updates.LatestVersion ?? string.Empty;
+            var confirm = MessageBox.Show(FindForm(),
+                "Update Clipard to v" + latest + "?\n\n" +
+                "The new version downloads now, then Clipard closes, its files are replaced (the old version is not kept), and it reopens.",
+                "Clipard update", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
+            if (confirm != DialogResult.OK) return;
+
+            _installingUpdate = true;
+            _checkNowButton.Enabled = false;
+            _updateNowButton.Enabled = false;
+            try
+            {
+                await _updates.InstallUpdateAsync(
+                    percent =>
+                    {
+                        _updateStatus.Text = percent < 92
+                            ? "Downloading the update... " + percent + "%"
+                            : "Installing... Clipard will close and reopen.";
+                    },
+                    () =>
+                    {
+                        var form = FindForm() as MainForm;
+                        if (form != null) form.ExitForUpdate();
+                        else Application.Exit();
+                    });
+            }
+            catch (Exception error)
+            {
+                _installingUpdate = false;
+                _checkNowButton.Enabled = true;
+                _updateNowButton.Enabled = true;
+                _updateStatus.Text = "The update could not be completed. Nothing was changed.";
+                Log.Warning("Update could not be completed.", error);
+                MessageBox.Show(FindForm(),
+                    "The update could not be completed:\n\n" + error.Message + "\n\nNothing was changed.",
+                    "Clipard update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private Control BuildEncoderCard()

@@ -68,7 +68,9 @@ namespace Clipard.App.Controls
         public SectionHeader(string title, string subtitle = null)
         {
             Height = string.IsNullOrEmpty(subtitle) ? 34 : 52;
-            BackColor = Theme.Theme.Background;
+            // Section headers live inside settings cards (Surface fill), so
+            // match that; labels inherit it ambiently with no square behind.
+            BackColor = Theme.Theme.Surface;
 
             var titleLabel = new Label
             {
@@ -77,7 +79,7 @@ namespace Clipard.App.Controls
                 ForeColor = Theme.Theme.Text,
                 AutoSize = true,
                 Location = new Point(2, 4),
-                BackColor = Theme.Theme.Background
+                BackColor = Color.Transparent
             };
             Controls.Add(titleLabel);
 
@@ -90,7 +92,7 @@ namespace Clipard.App.Controls
                     ForeColor = Theme.Theme.TextMuted,
                     AutoSize = true,
                     Location = new Point(2, 27),
-                    BackColor = Theme.Theme.Background
+                    BackColor = Color.Transparent
                 });
             }
         }
@@ -115,16 +117,20 @@ namespace Clipard.App.Controls
                 ForeColor = Theme.Theme.Text,
                 AutoSize = true,
                 Location = new Point(0, 8),
-                BackColor = Theme.Theme.Surface
+                // Transparent, not the card colour: an opaque label paints a
+                // square over whatever rounded control it happens to overlap.
+                BackColor = Color.Transparent
             };
             _description = new Label
             {
                 Text = description ?? string.Empty,
                 Font = Theme.Theme.Body(8f),
                 ForeColor = Theme.Theme.TextMuted,
-                AutoSize = true,
+                AutoSize = false,
+                AutoEllipsis = true,
+                Height = 16,
                 Location = new Point(0, 29),
-                BackColor = Theme.Theme.Surface,
+                BackColor = Color.Transparent,
                 Visible = !string.IsNullOrEmpty(description)
             };
 
@@ -136,6 +142,10 @@ namespace Clipard.App.Controls
                 editor.Anchor = AnchorStyles.Top | AnchorStyles.Right;
                 editor.Location = new Point(Math.Max(0, Width - editor.Width - 2), (Height - editor.Height) / 2);
                 Controls.Add(editor);
+                // The editor is added last, which puts it at the back of the
+                // z-order, so a long description label used to paint its text
+                // and background across the combo face. Keep the editor on top.
+                editor.BringToFront();
                 Editor = editor;
             }
         }
@@ -157,10 +167,35 @@ namespace Clipard.App.Controls
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            int editorLeft = Editor != null ? Math.Max(0, Width - Editor.Width - 2) : Width;
             if (Editor != null)
             {
-                Editor.Location = new Point(Math.Max(0, Width - Editor.Width - 2), (Height - Editor.Height) / 2);
+                Editor.Location = new Point(editorLeft, (Height - Editor.Height) / 2);
+                // A transparent owner-drawn editor does not erase the pixels
+                // it leaves behind when the anchored position changes, so a
+                // resize used to leave a ghost of its text on the row. Repaint
+                // the row (which paints the card surface) after moving it.
+                Invalidate();
             }
+
+            // Keep the text block clear of the editor. It used to run to its
+            // natural width and pass underneath a right-aligned combo, which
+            // painted a rectangle across the combo's rounded face. The base
+            // Panel resizes during construction, before these fields exist.
+            if (_title == null || _description == null) return;
+            int textWidth = Math.Max(80, editorLeft - 8);
+            _title.MaximumSize = new Size(textWidth, 0);
+            _description.Width = textWidth;
+            _description.Invalidate();
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            // Anchor layout runs after OnResize, so repaint here as well: the
+            // final editor position must erase the surface it was painted on
+            // during the previous layout pass.
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)

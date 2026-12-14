@@ -14,7 +14,8 @@ namespace Clipard.App.Controls
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.Selectable, true);
+                     ControlStyles.Selectable | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
             Text = text;
             Glyph = glyph;
             Height = 42;
@@ -27,6 +28,12 @@ namespace Clipard.App.Controls
         {
             get => _active;
             set { _active = value; Invalidate(); }
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            Theme.Theme.RoundRegion(this, 8);
         }
 
         protected override void OnPaint(PaintEventArgs e)

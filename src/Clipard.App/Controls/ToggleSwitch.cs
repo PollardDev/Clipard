@@ -4,20 +4,33 @@ using System.Windows.Forms;
 
 namespace Clipard.App.Controls
 {
-    /// <summary>A compact animated-free toggle switch, themed for the dark UI.</summary>
+    /// <summary>A compact toggle switch, themed for the dark UI, with a short slide animation.</summary>
     public sealed class ToggleSwitch : Control
     {
         private bool _checked;
         private bool _hover;
+        private double _knobFraction; // 0 = off position, 1 = on position (animated)
+        private readonly System.Windows.Forms.Timer _animTimer;
 
         public ToggleSwitch()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.Selectable, true);
+                     ControlStyles.Selectable | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
             Size = new Size(44, 24);
             Cursor = Cursors.Hand;
             TabStop = true;
+            _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _animTimer.Tick += (sender, args) =>
+            {
+                double target = _checked ? 1.0 : 0.0;
+                double next = _knobFraction + (target - _knobFraction) * 0.35;
+                if (Math.Abs(target - next) < 0.02) next = target;
+                _knobFraction = next;
+                Invalidate();
+                if (_knobFraction == target) _animTimer.Stop();
+            };
         }
 
         public event EventHandler CheckedChanged;
@@ -29,9 +42,25 @@ namespace Clipard.App.Controls
             {
                 if (_checked == value) return;
                 _checked = value;
+                if (Theme.Theme.AnimationsEnabled && IsHandleCreated)
+                {
+                    _animTimer.Stop();
+                    _animTimer.Start();
+                }
+                else
+                {
+                    _animTimer.Stop();
+                    _knobFraction = value ? 1.0 : 0.0;
+                }
                 Invalidate();
                 CheckedChanged?.Invoke(this, EventArgs.Empty);
             }
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            Theme.Theme.RoundRegion(this, 12);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -49,7 +78,9 @@ namespace Clipard.App.Controls
                 g.FillPath(brush, path);
             }
 
-            int knobX = _checked ? track.Right - 20 : track.Left + 4;
+            int offX = track.Left + 4;
+            int onX = track.Right - 20;
+            int knobX = offX + (int)Math.Round((onX - offX) * _knobFraction);
             var knob = new Rectangle(knobX, track.Top + 4, 16, 16);
             using (var brush = new SolidBrush(_checked ? Color.White : Theme.Theme.TextMuted))
             {
@@ -80,6 +111,12 @@ namespace Clipard.App.Controls
         protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
 
         internal void PerformToggle() => Checked = !Checked;
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _animTimer.Dispose();
+            base.Dispose(disposing);
+        }
 
         protected override AccessibleObject CreateAccessibilityInstance()
         {

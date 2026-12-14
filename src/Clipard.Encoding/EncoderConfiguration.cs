@@ -19,6 +19,14 @@ namespace Clipard.Encoding
         public ColorFormat ColorFormat { get; set; } = ColorFormat.NV12;
         public DownscaleFilter DownscaleFilter { get; set; } = DownscaleFilter.Bilinear;
 
+        /// <summary>Write a mixed AAC audio track (48 kHz stereo) next to the video.</summary>
+        public bool AudioEnabled { get; set; }
+
+        /// <summary>AAC bitrate in kbps used when AudioEnabled.</summary>
+        public int AudioBitrateKbps { get; set; } = 192;
+
+        public int AudioBitrateBitsPerSecond => Math.Max(64000, AudioBitrateKbps * 1000);
+
         public int BitrateBitsPerSecond => Math.Max(500000, BitrateKbps * 1000);
 
         public long GopSize
@@ -32,6 +40,10 @@ namespace Clipard.Encoding
             if (Width % 2 != 0 || Height % 2 != 0) throw new ArgumentException("Video width and height must be even.");
             if (FrameRate < 1) throw new ArgumentException("The frame rate is invalid.");
             if (BitrateKbps < 100) throw new ArgumentException("The bitrate is invalid.");
+            if (AudioEnabled)
+            {
+                AudioBitrateKbps = AudioBitrateKbps < 64 ? 64 : AudioBitrateKbps > 320 ? 320 : AudioBitrateKbps;
+            }
             return this;
         }
 
