@@ -9,15 +9,9 @@ namespace Clipard.Capture.Interop
 {
     internal static class DxgiInterfaceIds
     {
-        /// <summary>IID of ID3D11Texture2D.</summary>
         public static readonly Guid Texture2D = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
     }
 
-    /// <summary>
-    /// The handful of COM bridges Windows.Graphics.Capture needs from a desktop
-    /// app: make a WinRT Direct3D device from our DXGI device, make a capture
-    /// item from an HWND/HMONITOR, and unwrap a WinRT surface to a D3D texture.
-    /// </summary>
     internal static class WinRtInterop
     {
         [ComImport]
@@ -94,11 +88,6 @@ namespace Clipard.Capture.Interop
             }
         }
 
-        /// <summary>
-        /// The activation factory exposes IGraphicsCaptureItemInterop, but the
-        /// CLR's WinRT projection does not always QueryInterface for a plain
-        /// ComImport cast. Doing the QI by hand is the reliable route.
-        /// </summary>
         private static IGraphicsCaptureItemInterop GetItemInterop()
         {
             object factory = WindowsRuntimeMarshal.GetActivationFactory(typeof(GraphicsCaptureItem));
@@ -123,10 +112,6 @@ namespace Clipard.Capture.Interop
             }
         }
 
-        /// <summary>
-        /// Returns an AddRef'd native pointer to the DXGI interface behind a
-        /// WinRT IDirect3DSurface. The caller owns the pointer.
-        /// </summary>
         public static IntPtr GetDxgiInterface(object surface, Guid iid)
         {
             if (surface == null) throw new ArgumentNullException(nameof(surface));
