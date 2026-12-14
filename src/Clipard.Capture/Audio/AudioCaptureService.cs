@@ -14,10 +14,8 @@ namespace Clipard.Capture.Audio
         public int DesktopVolumePercent { get; set; } = 100;
         public int MicrophoneVolumePercent { get; set; } = 100;
 
-        /// <summary>WASAPI endpoint id for desktop/game sound. Empty means the Windows default output device.</summary>
         public string DesktopDeviceId { get; set; } = string.Empty;
 
-        /// <summary>WASAPI endpoint id for the microphone. Empty means the Windows default input device.</summary>
         public string MicrophoneDeviceId { get; set; } = string.Empty;
     }
 
@@ -31,18 +29,8 @@ namespace Clipard.Capture.Audio
         public AudioBlock Block { get; }
     }
 
-    /// <summary>
-    /// Captures the PC's own sound (WASAPI loopback of the default speakers)
-    /// and, optionally, the default microphone, mixes them to 48 kHz stereo
-    /// 16-bit PCM, and raises one block roughly every ten milliseconds.
-    ///
-    /// Timestamps come from the caller's clock (the capture clock) plus the
-    /// device packet's QPC delta, so audio lines up with video frames instead
-    /// of drifting by the read latency.
-    /// </summary>
     public sealed class AudioCaptureService : IDisposable
     {
-        /// <summary>Output format: 48 kHz stereo 16-bit PCM.</summary>
         public const int SampleRate = AudioBlock.SampleRate;
         public const int Channels = AudioBlock.Channels;
         public const int BitsPerSample = AudioBlock.BitsPerSample;
@@ -67,7 +55,6 @@ namespace Clipard.Capture.Audio
             }
         }
 
-        /// <summary>Starts the requested sources. Returns false when none could start.</summary>
         public bool Start(AudioCaptureOptions options, Func<TimeSpan> clock)
         {
             if (options == null) throw new ArgumentNullException(nameof(options));
@@ -181,9 +168,6 @@ namespace Clipard.Capture.Audio
                 WasapiInterop.IMMDevice device;
                 if (!string.IsNullOrEmpty(source.DeviceId))
                 {
-                    // The user picked a specific device in Settings. If that
-                    // device has gone (unplugged), fall back to the default
-                    // rather than recording silence.
                     hr = enumerator.GetDevice(source.DeviceId, out device);
                     if (hr < 0 || device == null)
                     {
@@ -200,8 +184,8 @@ namespace Clipard.Capture.Audio
                 if (device == null)
                 {
                     hr = enumerator.GetDefaultAudioEndpoint(
-                        source.Loopback ? 0 : 1, // eRender for loopback, eCapture for a microphone
-                        0,                      // eConsole
+                        source.Loopback ? 0 : 1,
+                        0,
                         out device);
                 }
                 if (hr < 0 || device == null)
@@ -257,9 +241,6 @@ namespace Clipard.Capture.Audio
                         subFormat = WasapiInterop.SubtypePcm;
                     }
 
-                    // 100 ms shared-mode buffer: enough headroom for a busy game,
-                    // short enough that instant clips stay in sync. The format
-                    // pointer must stay alive until Initialize has copied it.
                     hr = client.Initialize(WasapiInterop.ShareModeShared, flags, 1000000, 0,
                         formatPointer, IntPtr.Zero);
                 }
@@ -357,13 +338,8 @@ namespace Clipard.Capture.Audio
 
                                 var block = new AudioBlock(pcm, timestamp, AudioBlock.DurationFor(pcm.Length));
                                 lastTimestamp = timestamp + block.Duration;
-                                // Hand off to the mixer so desktop sound and a
-                                // microphone recorded at the same time land in
-                                // one mixed block instead of two overlapping ones.
                                 while (source.Pending.Count > 300 && source.Pending.TryDequeue(out _))
                                 {
-                                    // Consumer fell behind; drop the oldest
-                                    // slice rather than growing memory without bound.
                                 }
                                 source.Pending.Enqueue(block);
                             }
@@ -401,10 +377,6 @@ namespace Clipard.Capture.Audio
             }
         }
 
-        // Sums whatever sources are running into one 10 ms block at a time.
-        // A source with nothing covering the current window contributes
-        // silence; a source whose device died is treated the same way so a
-        // broken microphone can never stall desktop recording.
         private void MixLoop()
         {
             List<Source> snapshot;
@@ -414,7 +386,7 @@ namespace Clipard.Capture.Audio
             var states = new List<MixState>();
             foreach (var source in snapshot) states.Add(new MixState(source));
 
-            const int framesPerBlock = AudioBlock.SampleRate / 100; // 10 ms
+            const int framesPerBlock = AudioBlock.SampleRate / 100;
             var window = TimeSpan.FromSeconds(0.010);
             TimeSpan nextOutput = TimeSpan.MinValue;
 
