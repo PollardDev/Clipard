@@ -4,16 +4,6 @@ using Clipard.Core.Models;
 
 namespace Clipard.Capture
 {
-    /// <summary>
-    /// Converts BGRA (what Windows.Graphics.Capture delivers) into a 4:2:0
-    /// frame (NV12 interleaved, or I420 planar) using the colour matrix and
-    /// range from settings. Fixed point, no bounds checks in the inner loop.
-    ///
-    /// Row pairs are converted in parallel above ~1 megapixel: the single
-    /// threaded version cost several milliseconds per 1080p frame on the
-    /// capture callback, which capped the delivered rate well below the
-    /// requested frame rate at higher resolutions.
-    /// </summary>
     internal static unsafe class Nv12Converter
     {
         public static void ConvertBgraToNv12(IntPtr source, int sourcePitch, byte[] destination, int width, int height)
@@ -28,10 +18,6 @@ namespace Clipard.Capture
             if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width));
             if (width % 2 != 0 || height % 2 != 0) throw new ArgumentException("4:2:0 frames require even dimensions.");
 
-            // BT.709/BT.601 coefficients in Q16. Samples are 0-255 while the
-            // matrix works on 0-1, so each coefficient is (scale * matrix /
-            // 255) in Q16 and the multiply is >>16. The old Q8 form omitted
-            // the /255, so almost every pixel clamped to an extreme.
             double kr = colorSpace == ColorSpace.BT601 ? 0.299 : 0.2126;
             double kg = colorSpace == ColorSpace.BT601 ? 0.587 : 0.7152;
             double kb = colorSpace == ColorSpace.BT601 ? 0.114 : 0.0722;
@@ -40,13 +26,6 @@ namespace Clipard.Capture
             if (colorRange == ColorRange.Full) { yOffset = 0; yScale = 255; cScale = 255; }
             else { yOffset = 16; yScale = 219; cScale = 224; }
 
-            // 16-bit fixed point. The 255 divisor is essential: the colour
-            // matrix coefficients work on 0..1 floats, while pixels are
-            // 0..255, so each coefficient is (scale * matrix / 255) in Q16.
-            // The earlier Q8 form forgot the /255 and produced values 255x
-            // too large, which clamped luma to 255 and flattened the whole
-            // frame into neon pink/yellow (verified from a recorded clip:
-            // every plane mean was Y=255, U=147, V=252).
             const double q = 65536.0 / 255.0;
             int yR = (int)Math.Round(yScale * kr * q);
             int yG = (int)Math.Round(yScale * kg * q);
@@ -140,9 +119,6 @@ namespace Clipard.Capture
                 long pixels = (long)width * height;
                 if (pixels >= 1024 * 1024 && pairRows > 8)
                 {
-                    // Cap at 4 workers: past that the per-frame thread-pool
-                    // churn buys little, and while a game is running it
-                    // steals cores the game needs, which starves capture.
                     int workers = Math.Min(pairRows, Math.Min(4, Math.Max(1, Environment.ProcessorCount)));
                     Parallel.For(0, workers, worker =>
                     {
