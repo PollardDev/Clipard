@@ -6,10 +6,6 @@ using Newtonsoft.Json;
 
 namespace Clipard.Core.Services
 {
-    /// <summary>
-    /// Loads and saves settings. Writes are atomic (temp file + replace) so a
-    /// crash mid-save can never leave a half-written configuration.
-    /// </summary>
     public sealed class SettingsService
     {
         private readonly object _gate = new object();
@@ -117,7 +113,6 @@ namespace Clipard.Core.Services
             }
             catch
             {
-                // Best effort only.
             }
         }
     }
