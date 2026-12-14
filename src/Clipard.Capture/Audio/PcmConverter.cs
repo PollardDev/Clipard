@@ -2,12 +2,6 @@ using System;
 
 namespace Clipard.Capture.Audio
 {
-    /// <summary>
-    /// Converts a device packet (float, 16-bit or 32-bit PCM at the device mix
-    /// format) into the one format the encoder wants: 48 kHz stereo 16-bit.
-    /// A small linear resampler carries its fractional position across packet
-    /// boundaries so 44.1 kHz devices do not click every ten milliseconds.
-    /// </summary>
     internal sealed class PcmConverter
     {
         private enum Kind
@@ -45,10 +39,6 @@ namespace Clipard.Capture.Audio
 
         public bool IsSupported => _kind != Kind.Silent;
 
-        /// <summary>
-        /// Converts one packet. Returns a fresh PCM buffer that the caller owns;
-        /// it is never reused, because captured blocks are buffered for replay.
-        /// </summary>
         public unsafe byte[] Convert(IntPtr data, int frames, bool silent)
         {
             if (frames <= 0) return new byte[0];
@@ -105,8 +95,6 @@ namespace Clipard.Capture.Audio
 
         private unsafe float Sample(IntPtr data, int frame, int channel)
         {
-            // Position 0 addresses the last frame of the previous packet, which
-            // the resampler carries explicitly.
             if (frame <= 0) return channel == 0 ? _prevLeft : _prevRight;
 
             int index = (frame - 1) * _channels + Math.Min(channel, _channels - 1);
